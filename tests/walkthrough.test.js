@@ -7,7 +7,8 @@
  */
 import assert from "node:assert/strict";
 import { buildWalkthrough } from "../src/walkthrough.js";
-import { legalMoves, applyMove, EMPTY_CONTEXT, WHITE, BLACK } from "../src/engine.js";
+import { legalMoves, applyMove, bestMove, EMPTY_CONTEXT, WHITE, BLACK } from "../src/engine.js";
+import { moveGrade } from "../src/coach.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -140,6 +141,31 @@ test("a long, bad game is capped rather than becoming a lecture", () => {
   assert.equal(steps.length, 8);
   // And it keeps the *worst* eight, not the first eight.
   assert.ok(Math.min(...steps.map((s) => s.loss)) > 500 + 30 - 9);
+});
+
+test("a step carries the lines to replay, and narrates what goes wrong from them", () => {
+  // White's knight steps to c6, where the b7 pawn takes it.
+  const board = pos({ e1: "wk", d4: "wn", b7: "bp", h8: "bk" });
+  const played = find(board, WHITE, "d4", "c6");
+  const analysis = bestMove(board, WHITE, 3, EMPTY_CONTEXT);
+  const match = analysis.allMoves.find(
+    (m) => m.move.fromR === played.fromR && m.move.toR === played.toR && m.move.toC === played.toC
+  );
+  const grade = {
+    ply: 0, color: WHITE,
+    ...moveGrade(analysis.score, match.score, WHITE),
+    playedStr: "Nc6", bestStr: "N?", best: analysis.move,
+    bestScore: analysis.score, playedScore: match.score,
+    playedLine: match.pv, bestLine: analysis.allMoves[0].pv,
+  };
+  const plyLog = [{ board, played, color: WHITE, ctx: EMPTY_CONTEXT }];
+  const [step] = buildWalkthrough({ grades: [grade], plyLog, evalHistory: [0, 0], color: WHITE });
+  assert.ok(step, "a lost knight is worth a step");
+  assert.equal(step.played, played);
+  assert.equal(step.best, analysis.move);
+  assert.ok(step.playedLine.length > 0 && step.before && step.after, "the replay has what it needs");
+  assert.match(step.points[0], /^Black can answer bxc6, which takes your knight on c6 — you lose a knight\.$/);
+  assert.ok(step.points.some((p) => /^Your winning chances went from \d+% to \d+%\.$/.test(p)));
 });
 
 console.log(`\n${passed} tests passed.`);

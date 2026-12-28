@@ -1594,3 +1594,28 @@ button {
   .promote-pop,
   .square.in-check { animation: none !important; }
 }
+
+/* ---- Walkthrough replay ---- */
+
+.walk-line {
+  margin: 0 0 0.6rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.45rem;
+  align-items: baseline;
+}
+
+/* Moves of the line not yet played are dim; each lights up as it is shown. */
+.walk-ply { color: var(--text-muted); opacity: 0.6; }
+.walk-ply-shown { color: #ff9f5a; opacity: 1; font-weight: 700; }
+
+.walk-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.6rem;
+}
+
+.walk-actions .reset { padding: 0.35rem 0.8rem; font-size: 0.9rem; }

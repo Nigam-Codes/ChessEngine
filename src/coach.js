@@ -454,13 +454,17 @@ export function explainLine(board, line, player, { maxPlies = 4, extraCaptures =
   let b = board;
   let first = "";
   let threat = null;
+  let forcing = false;
   shown.forEach((move, i) => {
     moves.push(moveToString(move, b));
     if (i === 0) first = describeMove(b, move, player);
     if (move.captured) (move.piece[0] === player ? won : lost).push(move.captured);
     arrows.push({ from: [move.fromR, move.fromC], to: [move.toR, move.toC], color: "orange", label: i + 1 });
     b = applyMove(b, move);
-    if (i === 0) threat = threatReport(b, player).warnings[0] || null;
+    if (i === 0) {
+      threat = threatReport(b, player).warnings[0] || null;
+      forcing = !!move.captured || inCheck(b, opposite(move.piece[0]));
+    }
   });
   let result = null;
   if (lost.length || won.length) {
@@ -469,7 +473,12 @@ export function explainLine(board, line, player, { maxPlies = 4, extraCaptures =
     if (won.length) parts.push(`${lost.length ? "" : "you "}win ${pieceList(won)}`);
     result = parts.join(" and ");
   }
-  return { moves, first, threat, result, arrows };
+  // Nothing changes hands, nothing is attacked, the reply is not a capture or
+  // a check: the line is real but the mistake is positional, and narrating
+  // "Black answers Nc6, which moves the knight" would only sound like a
+  // reason without being one.
+  const quiet = !result && !threat && !forcing;
+  return { moves, first, threat, result, arrows, quiet };
 }
 
 /* ------------------------------------------------------------------ */

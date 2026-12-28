@@ -2,8 +2,9 @@
  * walkthrough.js — a guided, move-by-move post-mortem of a finished game.
  *
  * The design rule here is that nothing is invented. Every sentence traces back
- * to something already computed: the review's centipawn loss per ply, and the
- * same `threatReport` the live coach uses to describe a position. Where the
+ * to something already computed: the review's grade per ply, the line the
+ * engine expected after each move, and the same `threatReport` the live coach
+ * uses to describe a position. Where the
  * engine can't say *why* a move was bad in tactical terms, the walkthrough
  * says exactly that instead of inventing a reason — a plausible-sounding wrong
  * explanation is worse for a learner than an honest "this one is positional".
@@ -14,7 +15,7 @@
  */
 
 import { applyMove, WHITE } from "./engine.js";
-import { threatReport, verdictForLoss, describeMove } from "./coach.js";
+import { threatReport, verdictForLoss, describeMove, explainLine, winChance } from "./coach.js";
 
 /** Buckets worth stopping on. "good" and "best" moves teach nothing here. */
 const WORTH_STOPPING = new Set(["inaccuracy", "mistake", "blunder"]);
@@ -69,6 +70,12 @@ function step(grade, plyLog, evalHistory) {
     headline: `Move ${moveNumber}${mover === WHITE ? "" : "…"} — ${verdict}`,
     points: [],
     arrows: [],
+    // For the replay: the moves themselves and the lines the engine expects
+    // after each, so the board can play them out.
+    played: ply ? ply.played : null,
+    best: grade.best || null,
+    playedLine: grade.playedLine || [],
+    bestLine: grade.bestLine || [],
   };
 
   // Without the position we can still report the grade, just not explain it.
@@ -79,18 +86,43 @@ function step(grade, plyLog, evalHistory) {
 
   const before = ply.board;
   const after = applyMove(before, ply.played);
+  base.before = before;
+  base.after = after;
 
-  // What is wrong with the position the move produced. These come from the
-  // same detector the live coach uses, so the wording matches what you were
-  // told during the game.
-  const threats = threatReport(after, mover);
-  base.points.push(...threats.warnings.slice(0, 2));
-
-  if (threats.warnings.length === 0) {
+  // What goes wrong, narrated from the line the engine actually searched
+  // after the move — the same narration the live coach gives, so a mistake
+  // reads the same during the game and after it.
+  const story =
+    base.playedLine.length > 0
+      ? explainLine(after, base.playedLine, mover, {
+          extraCaptures: ply.played.captured ? [ply.played.captured] : [],
+        })
+      : null;
+  const opponent = mover === WHITE ? "Black" : "White";
+  if (story && story.moves.length && !story.quiet) {
+    base.story = story;
     base.points.push(
-      `Nothing is hanging — this one is positional. The engine simply rates its own move ${pawns(grade.loss)} pawns better.`
+      `${opponent} can answer ${story.moves[0]}, which ${story.first}${story.result ? ` — ${story.result}` : ""}.`
     );
+    if (story.threat) base.points.push(story.threat);
   } else {
+    // No line to narrate: fall back to what is wrong with the position the
+    // move produced, from the same detector the live coach uses.
+    const threats = threatReport(after, mover);
+    base.points.push(...threats.warnings.slice(0, 2));
+    if (threats.warnings.length === 0) {
+      base.points.push(
+        `Nothing is hanging — this one is positional. The engine simply rates its own move ${pawns(grade.loss)} pawns better.`
+      );
+    }
+  }
+
+  // The cost, in the terms the grade was decided by.
+  if (Number.isFinite(grade.bestScore) && Number.isFinite(grade.playedScore)) {
+    const from = Math.round(winChance(grade.bestScore, mover));
+    const to = Math.round(winChance(grade.playedScore, mover));
+    if (from !== to) base.points.push(`Your winning chances went from ${from}% to ${to}%.`);
+  } else if (story) {
     base.points.push(`That cost about ${pawns(grade.loss)} pawns.`);
   }
 

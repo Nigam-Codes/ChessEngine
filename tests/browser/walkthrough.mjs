@@ -79,18 +79,53 @@ const run = async () => {
   if (!/Better was/.test(first)) throw new Error("the step should name the better move");
   console.log(`PASS: the first step explains a real mistake — "${first.split("\n").find((l) => /Better was/.test(l))}"`);
 
-  // Opening a step must rewind the board to the position it describes.
+  // Opening a step replays it: the position *before* the move first, then
+  // the move slides in with a red arrow.
+  const stepPly = await page.$eval(".board-nav .move-nav-pos, .move-nav-pos", (el) => el.innerText);
   if (!(await page.$(".board.history"))) {
     throw new Error("the step did not put its own position on the board");
   }
-  // And draw both moves: what was played, and what was better.
-  const arrowColours = await page.$$eval(".board .arrow-layer line, .board .arrow-layer polygon", (els) =>
-    [...new Set(els.map((e) => e.getAttribute("stroke") || e.getAttribute("fill")))].filter(Boolean)
-  );
-  if (arrowColours.length < 2) {
-    throw new Error(`expected played and better arrows, got ${JSON.stringify(arrowColours)}`);
+  await page.waitForTimeout(900); // the beat before the move, and its slide
+  const arrowColours = () =>
+    page.$$eval(".board .arrow-layer line", (els) => [...new Set(els.map((e) => e.getAttribute("stroke")))]);
+  const red = await arrowColours();
+  if (red.length !== 1) throw new Error(`your move should be drawn alone, got ${JSON.stringify(red)}`);
+  const legend = await page.$eval(".arrow-legend", (el) => el.innerText);
+  if (!/red = the move you played/.test(legend)) throw new Error(`legend: ${legend}`);
+  console.log(`PASS: the step replays — the position before (board at ${stepPly.trim()}), then your move slides in, in red`);
+
+  /* ---------------- What happens next ---------------- */
+
+  const walkLine = await page.$(".walk-line");
+  if (walkLine) {
+    const before = await page.$eval(".board", (el) => el.innerText);
+    await page.click('button:has-text("What happens next")');
+    await page.waitForSelector(".walk-ply-shown", { timeout: 3000 });
+    await page.waitForSelector(".arrow-numbered", { timeout: 3000 });
+    const after = await page.$eval(".board", (el) => el.innerText);
+    if (before === after) throw new Error("the board should play the engine's expected reply");
+    const playedSan = await page.$eval(".walk-ply-shown", (el) => el.innerText);
+    const note = await page.$eval(".viewing-note", (el) => el.innerText);
+    if (!/read-only/.test(note)) throw new Error("a replayed line must leave the board read-only");
+    console.log(`PASS: "What happens next" plays the engine's line on the board (${playedSan}), numbered, read-only`);
+  } else {
+    console.log("PASS: (no expected line recorded for this step)");
   }
-  console.log(`PASS: the board rewinds and draws both moves (${arrowColours.length} arrow colours)`);
+
+  /* ---------------- The better move ---------------- */
+
+  await page.click('button:has-text("Show the better move")');
+  await page.waitForTimeout(900);
+  const green = await arrowColours();
+  if (green.length !== 1 || green[0] === red[0]) {
+    throw new Error(`the better move should be drawn alone in green, got ${JSON.stringify(green)}`);
+  }
+  const legend2 = await page.$eval(".arrow-legend", (el) => el.innerText);
+  if (!/green = the better move/.test(legend2)) throw new Error(`legend: ${legend2}`);
+  await page.waitForSelector('button:has-text("Back to your move")');
+  console.log("PASS: “Show the better move” rewinds and slides the better move in, in green");
+  await page.click('button:has-text("Back to your move")');
+  await page.waitForSelector('button:has-text("Show the better move")');
 
   /* ---------------- Next / Previous / Done ---------------- */
 

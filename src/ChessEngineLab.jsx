@@ -217,12 +217,25 @@ export default function ChessEngineLab() {
   const [promotionChoice, setPromotionChoice] = useState(null);
   // The result card over the board. Opens itself when the game ends and can be
   // dismissed, because the final position is usually the thing you want to see.
-  const [cardOpen, setCardOpen] = useState(false);
+  // The result card is up whenever the game is over, unless you put it away.
+  // Derived rather than opened by an effect, so it arrives in the same frame
+  // as the result itself instead of one render behind it.
+  const [cardDismissed, setCardDismissed] = useState(false);
+  const setCardOpen = useCallback((open) => setCardDismissed(!open), []);
   // Stepping back through the game. Counted in plies *already played*, so
   // `viewPly` is an index into plyLog and `null` means "watching the live
   // game" — distinct from "happen to be on the last ply", so a new move
   // doesn't strand you in history.
   const [viewPly, setViewPly] = useState(null);
+  // A position that is not in the game record — the better move, or the line
+  // the engine expected — shown read-only while the walkthrough replays it:
+  // { board, lastMove, turn }. Takes precedence over the history view.
+  const [scratch, setScratch] = useState(null);
+  // Read by goToPly, which can be called twice in one tick by the replay.
+  const viewPlyRef = useRef(null);
+  const scratchRef = useRef(null);
+  viewPlyRef.current = viewPly;
+  scratchRef.current = scratch;
   // A move queued while the engine is still thinking, played the instant it
   // becomes your turn — how blitz actually feels. { from: {r,c}, to: {r,c} }.
   const [premove, setPremove] = useState(null);
@@ -590,17 +603,22 @@ export default function ChessEngineLab() {
   // plyLog[i].board is the position *before* ply i, so plyLog[i] is exactly
   // "after i plies" — which makes viewPly both a ply count and an index.
   const viewingHistory = viewPly !== null && viewPly < plyLog.length;
-  const shownBoard = viewingHistory ? plyLog[viewPly].board : board;
+  // Anything that is not the live game: a past position, or a hypothetical
+  // one the walkthrough is playing out. Either way the board is read-only.
+  const reviewing = viewingHistory || !!scratch;
+  const shownBoard = scratch ? scratch.board : viewingHistory ? plyLog[viewPly].board : board;
   // The move that produced the position on screen, so the from/to highlight
   // follows you back through the game.
   // The king in check on the position shown — live or rewound — gets a glow.
   // In history the side to move is whoever played the next ply.
   const checkSquare = useMemo(() => {
-    const side = viewingHistory ? plyLog[viewPly].color : turn;
+    const side = scratch ? scratch.turn : viewingHistory ? plyLog[viewPly].color : turn;
     return inCheck(shownBoard, side) ? findKing(shownBoard, side) : null;
-  }, [shownBoard, viewingHistory, viewPly, plyLog, turn]);
+  }, [shownBoard, scratch, viewingHistory, viewPly, plyLog, turn]);
 
-  const shownLastMove = viewingHistory
+  const shownLastMove = scratch
+    ? scratch.lastMove
+    : viewingHistory
     ? viewPly > 0
       ? plyLog[viewPly - 1].played
       : null
@@ -610,13 +628,20 @@ export default function ChessEngineLab() {
     (n) => {
       const total = plyLog.length;
       const clamped = Math.max(0, Math.min(total, n));
-      const from = viewPly === null ? total : viewPly;
+      const from = viewPlyRef.current === null ? total : viewPlyRef.current;
+      const leavingScratch = !!scratchRef.current;
+      viewPlyRef.current = clamped >= total ? null : clamped;
+      scratchRef.current = null;
+      setScratch(null);
       setViewPly(clamped >= total ? null : clamped);
       setSelected(null);
       setPromotionChoice(null);
       // One step is a move: play it, forwards or backwards, with its sound.
-      // A jump of several moves is not a move, and simply appears.
-      if (clamped === from + 1) {
+      // A jump of several moves is not a move, and simply appears — and
+      // leaving a hypothetical position for the game is not a move either.
+      if (leavingScratch) {
+        setSlide(null);
+      } else if (clamped === from + 1) {
         const move = plyLog[from].played;
         animateMove(move);
         playSound(soundForMove(move));
@@ -627,7 +652,7 @@ export default function ChessEngineLab() {
         setSlide(null);
       }
     },
-    [plyLog, viewPly, animateMove]
+    [plyLog, animateMove]
   );
 
   // ←/→ walk the game, Home/End jump to the ends. Ignored while typing, and
@@ -672,24 +697,27 @@ export default function ChessEngineLab() {
   // The badge to draw on the board: the grade of the move that just landed,
   // sitting on the square it landed on.
   const shownBadge = useMemo(() => {
-    if (!gradeByPly) return null;
+    // A hypothetical position was never played, so it has no grade.
+    if (!gradeByPly || scratch) return null;
     const played = viewingHistory ? viewPly : plyLog.length;
     if (played === 0) return null;
     const grade = gradeByPly.get(played - 1);
     if (!grade) return null;
     const move = plyLog[played - 1].played;
     return { r: move.toR, c: move.toC, bucket: grade.bucket, verdict: grade.verdict };
-  }, [gradeByPly, viewingHistory, viewPly, plyLog]);
+  }, [gradeByPly, viewingHistory, viewPly, plyLog, scratch]);
 
   // What each side has taken, and who is up. Derived from the board, so it is
   // right after an undo or a generated position without any bookkeeping — and
   // it follows you back through the game for free.
   const captured = useMemo(() => capturedFrom(shownBoard), [shownBoard]);
 
-  // The result card opens itself the moment the game ends, and closes on a new
-  // game. Dismissing it doesn't touch `gameOver`, so it stays closed.
+  // The result card opens itself the moment the game ends. Dismissing it
+  // doesn't touch `gameOver`, so it stays closed; once the game is no longer
+  // over (a new game, a rematch), the next result opens it again.
+  const cardOpen = gameOver && !cardDismissed;
   useEffect(() => {
-    setCardOpen(gameOver);
+    if (!gameOver) setCardDismissed(false);
   }, [gameOver]);
 
   // A counter purely to re-render the clock display; the times themselves are
@@ -900,7 +928,7 @@ export default function ChessEngineLab() {
     // A rewound board is a record, not a game. Clicking it returns to the
     // live position rather than doing nothing, which is what you want after
     // stepping back to check something.
-    if (viewingHistory) {
+    if (reviewing) {
       goToPly(plyLog.length);
       return;
     }
@@ -1723,18 +1751,96 @@ export default function ChessEngineLab() {
 
   const activeStep = walkStep != null ? walkthrough[walkStep] : null;
 
-  /** Open a step: show its explanation and put its position on the board. */
+  /*
+   * The walkthrough replays each step rather than jumping to it:
+   *   1. the position before your move, then your move slides in (red);
+   *   2. "What happens next" plays the engine's expected line, one move a click;
+   *   3. "Show the better move" rewinds, and the better move slides in (green),
+   *      whose line can be played out the same way.
+   * `walkView` says which of those is on the board: { kind: "played" | "best",
+   * at } where `at` is how far into that line the board has got.
+   */
+  const [walkView, setWalkView] = useState(null);
+  const walkTimers = useRef([]);
+  const clearWalkTimers = () => {
+    walkTimers.current.forEach(clearTimeout);
+    walkTimers.current = [];
+  };
+  const later = (fn, ms) => walkTimers.current.push(setTimeout(fn, ms));
+  // Long enough to see the position before the move slides in.
+  const REPLAY_BEAT = 650;
+  useEffect(() => () => clearWalkTimers(), []);
+
+  /** Open a step: the position before the move, then the move itself. */
   const goToStep = useCallback(
     (index) => {
       const step = walkthrough[index];
       if (!step) return;
+      clearWalkTimers();
       setWalkStep(index);
-      // The board shows the position the move produced, which is the one the
-      // explanation is talking about.
-      goToPly(step.ply + 1);
+      setWalkView({ kind: "played", at: 0 });
+      // The board is what a step is about: the result card steps aside.
+      setCardOpen(false);
+      goToPly(step.ply);
+      later(() => goToPly(step.ply + 1), REPLAY_BEAT);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [walkthrough, goToPly]
   );
+
+  /** The line being replayed for the active step, with the board it starts from. */
+  const walkLine = useMemo(() => {
+    if (!activeStep || !walkView || !activeStep.before) return null;
+    if (walkView.kind === "best" && activeStep.best) {
+      return {
+        start: applyMove(activeStep.before, activeStep.best),
+        moves: activeStep.bestLine,
+        firstMove: activeStep.best,
+      };
+    }
+    return { start: activeStep.after, moves: activeStep.playedLine, firstMove: activeStep.played };
+  }, [activeStep, walkView]);
+
+  /** Play the next move of the line on a scratch board. */
+  const stepWalkLine = () => {
+    if (!walkLine || !walkView) return;
+    const at = walkView.at;
+    if (at >= walkLine.moves.length) return;
+    clearWalkTimers();
+    let b = walkLine.start;
+    for (let i = 0; i < at; i++) b = applyMove(b, walkLine.moves[i]);
+    const move = walkLine.moves[at];
+    const next = applyMove(b, move);
+    const scratchNow = { board: next, lastMove: move, turn: opposite(move.piece[0]) };
+    scratchRef.current = scratchNow;
+    setScratch(scratchNow);
+    animateMove(move);
+    playSound(soundForMove(move, { check: inCheck(next, opposite(move.piece[0])) }));
+    setWalkView({ ...walkView, at: at + 1 });
+  };
+
+  /** Rewind to before your move, then slide the better move in. */
+  const showBetterMove = () => {
+    if (!activeStep || !activeStep.best) return;
+    clearWalkTimers();
+    setWalkView({ kind: "best", at: 0 });
+    goToPly(activeStep.ply);
+    later(() => {
+      const after = applyMove(activeStep.before, activeStep.best);
+      const scratchNow = { board: after, lastMove: activeStep.best, turn: opposite(activeStep.color) };
+      scratchRef.current = scratchNow;
+      setScratch(scratchNow);
+      animateMove(activeStep.best);
+      playSound(soundForMove(activeStep.best));
+    }, REPLAY_BEAT);
+  };
+
+  const closeWalkthrough = () => {
+    clearWalkTimers();
+    setWalkStep(null);
+    setWalkView(null);
+    goToPly(plyLog.length);
+  };
 
   // After a review, keep your own mistakes and blunders as drills. Not in
   // hot-seat, where the moves belong to two people at one keyboard — the same
@@ -1772,17 +1878,36 @@ export default function ChessEngineLab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewGrades]);
 
-  // A new game, or a fresh review, invalidates whatever step was open.
+  // A new game, a fresh review, or teacher mode switched off closes whatever
+  // step was open — including a hypothetical position it was showing.
   useEffect(() => {
+    clearWalkTimers();
     setWalkStep(null);
-  }, [reviewGrades, plyLog.length === 0]);
+    setWalkView(null);
+    if (scratchRef.current) {
+      scratchRef.current = null;
+      setScratch(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewGrades, plyLog.length === 0, teacherMode]);
 
   const boardArrows = useMemo(() => {
     if (!teacherMode) return [];
     // A walkthrough step owns the board while it is open: it draws the move
     // that was played against the move that should have been, and the live
     // coaching arrows would only be noise over a position from the past.
-    if (activeStep) return activeStep.arrows;
+    if (activeStep && walkView) {
+      // The move that brought the board here, in the colour of whose idea it
+      // is: yours in red, the better one in green, the expected line in
+      // orange, numbered as it unfolds.
+      if (walkView.at > 0 && scratch && scratch.lastMove) {
+        const m = scratch.lastMove;
+        return [{ from: [m.fromR, m.fromC], to: [m.toR, m.toC], color: "orange", label: walkView.at }];
+      }
+      const m = walkView.kind === "best" ? activeStep.best : activeStep.played;
+      if (!m || (walkView.kind === "best" && !scratch)) return [];
+      return [{ from: [m.fromR, m.fromC], to: [m.toR, m.toC], color: walkView.kind === "best" ? "green" : "red" }];
+    }
     if (coachLens && viewPly === coachLens.ply) return coachLens.arrows;
     const arrows = [];
     if (lastMove && lastMove.piece[0] === engineColor) {
@@ -1802,7 +1927,7 @@ export default function ChessEngineLab() {
       });
     }
     return arrows;
-  }, [teacherMode, lastMove, threats, hint, hintLevel, engineColor, activeStep, coachLens, viewPly]);
+  }, [teacherMode, lastMove, threats, hint, hintLevel, engineColor, activeStep, coachLens, viewPly, walkView, scratch]);
 
   // Everything drawn on the board — coach arrows, your sketched arrows, and
   // the drag preview — flipped together to match the display orientation.
@@ -1949,7 +2074,7 @@ export default function ChessEngineLab() {
       <button
         className="chip"
         onClick={() => goToPly(currentPly + 1)}
-        disabled={!viewingHistory}
+        disabled={!reviewing}
         aria-label="Next move"
         title="Forward (→)"
       >
@@ -1958,7 +2083,7 @@ export default function ChessEngineLab() {
       <button
         className="chip"
         onClick={() => goToPly(plyLog.length)}
-        disabled={!viewingHistory}
+        disabled={!reviewing}
         aria-label="Back to the live position"
         title="Live (End)"
       >
@@ -2091,7 +2216,7 @@ export default function ChessEngineLab() {
       // dropping then queues a premove, because it lands in handleSquareClick
       // exactly as a click does.
       const canGrab = queueingPremove || (!thinking && !gameOver && !settingUp && turn === controlledColor);
-      if (yours && canGrab && !viewingHistory) {
+      if (yours && canGrab && !reviewing) {
         // Deliberately *not* capturing the pointer here: capturing on
         // pointer-down retargets the following click to the board, which
         // silently breaks click-to-move. Capture only once the pointer
@@ -2560,7 +2685,7 @@ export default function ChessEngineLab() {
               (blindfold ? " blindfold" : "") +
               (drawMode ? " drawing" : "") +
               (flipping ? " flipping" : "") +
-              (viewingHistory ? " history" : "")
+              (reviewing ? " history" : "")
             }
             role="grid"
             aria-label={`Board, you play ${playerColor === WHITE ? "White" : "Black"}`}
@@ -2577,13 +2702,13 @@ export default function ChessEngineLab() {
                 const piece = shownBoard[r][c];
                 const dark = (r + c) % 2 === 1;
                 const isSelected =
-                  !viewingHistory && selected && selected.r === r && selected.c === c;
+                  !reviewing && selected && selected.r === r && selected.c === c;
                 // Coaching overlays describe the live position, so they are
                 // meaningless — and misleading — over a rewound board.
                 // While the engine thinks, the dots show where a premove may
                 // be aimed rather than where you may move right now.
                 const isTarget =
-                  !viewingHistory &&
+                  !reviewing &&
                   ((queueingPremove
                     ? premoveTargets.has(`${r}-${c}`)
                     : targets.some((m) => m.toR === r && m.toC === c)) ||
@@ -2606,8 +2731,8 @@ export default function ChessEngineLab() {
                   isLast ? "last-move" : "",
                   isPremove ? "premove" : "",
                   checkSquare && checkSquare.r === r && checkSquare.c === c ? "in-check" : "",
-                  !viewingHistory && threatSquares.has(`${r}-${c}`) ? "threat" : "",
-                  !viewingHistory && hintSquares.has(`${r}-${c}`) ? "hint" : "",
+                  !reviewing && threatSquares.has(`${r}-${c}`) ? "threat" : "",
+                  !reviewing && hintSquares.has(`${r}-${c}`) ? "hint" : "",
                   userHighlights.includes(`${r}-${c}`) ? "user-hl" : "",
                 ].join(" ");
                 return (
@@ -2783,9 +2908,9 @@ export default function ChessEngineLab() {
             // The same controls as the move list carries, but beside the
             // board — which is where you are actually looking while stepping
             // through a game, and the list can be a long scroll away.
-            <div className={"board-nav" + (viewingHistory ? " board-nav-active" : "")}>
+            <div className={"board-nav" + (reviewing ? " board-nav-active" : "")}>
               {moveNav("Step through the game, beside the board")}
-              {viewingHistory ? (
+              {reviewing ? (
                 <button className="link-button" onClick={() => goToPly(plyLog.length)}>
                   Back to the game
                 </button>
@@ -2805,10 +2930,20 @@ export default function ChessEngineLab() {
               ) : activeStep ? (
                 // A walkthrough step redefines what the arrows mean, so the
                 // legend has to follow or it is actively misleading.
-                <>
-                  Arrows: <span className="lg lg-red">red</span> = the move you played
-                  {" · "}<span className="lg lg-green">green</span> = what was better
-                </>
+                walkView && walkView.at > 0 ? (
+                  <>
+                    Arrow: <span className="lg lg-orange">orange</span> = move {walkView.at} of what
+                    the engine expects {walkView.kind === "best" ? "after the better move" : "after your move"}
+                  </>
+                ) : walkView && walkView.kind === "best" ? (
+                  <>
+                    Arrow: <span className="lg lg-green">green</span> = the better move
+                  </>
+                ) : (
+                  <>
+                    Arrow: <span className="lg lg-red">red</span> = the move you played
+                  </>
+                )
               ) : (
                 <>
                   Arrows: <span className="lg lg-red">red</span> = threat against you
@@ -3118,9 +3253,45 @@ export default function ChessEngineLab() {
                       <li key={i}>{point}</li>
                     ))}
                   </ul>
+                  {walkLine && walkLine.moves.length > 0 && (
+                    <p className="walk-line">
+                      <span className="muted small">
+                        {walkView.kind === "best" ? "After the better move:" : "After your move:"}
+                      </span>{" "}
+                      {explainLine(walkLine.start, walkLine.moves, activeStep.color, { maxPlies: 6 }).moves.map(
+                        (san, i) => (
+                          <span
+                            key={i}
+                            className={"walk-ply" + (i < walkView.at ? " walk-ply-shown" : "")}
+                          >
+                            {san}
+                          </span>
+                        )
+                      )}
+                    </p>
+                  )}
+                  <div className="walk-actions">
+                    <button
+                      className="reset"
+                      onClick={stepWalkLine}
+                      disabled={!walkLine || walkView.at >= Math.min(walkLine.moves.length, 6)}
+                    >
+                      What happens next ▶
+                    </button>
+                    {walkView && walkView.kind === "played" ? (
+                      <button className="reset" onClick={showBetterMove} disabled={!activeStep.best}>
+                        Show the better move
+                      </button>
+                    ) : (
+                      <button className="reset" onClick={() => goToStep(walkStep)}>
+                        ↺ Back to your move
+                      </button>
+                    )}
+                  </div>
                   <p className="walk-legend muted small">
                     <span className="lg lg-red">red</span> what you played ·{" "}
-                    <span className="lg lg-green">green</span> what was better
+                    <span className="lg lg-green">green</span> what was better ·{" "}
+                    <span className="lg lg-orange">orange</span> what the engine expects next
                   </p>
                   <div className="walk-nav">
                     <button
@@ -3140,13 +3311,7 @@ export default function ChessEngineLab() {
                     >
                       Next ▶
                     </button>
-                    <button
-                      className="link-button"
-                      onClick={() => {
-                        setWalkStep(null);
-                        goToPly(plyLog.length);
-                      }}
-                    >
+                    <button className="link-button" onClick={closeWalkthrough}>
                       Done
                     </button>
                   </div>
@@ -3403,7 +3568,16 @@ export default function ChessEngineLab() {
                       That was the only move that held — every alternative was a mistake or worse.
                     </p>
                   )}
-                  {grading.refutation && (
+                  {grading.refutation && grading.refutation.quiet && (
+                    <div className="coach-why">
+                      <p>
+                        <strong>Why:</strong> nothing is lost right away — this one is positional.
+                        The engine simply rates {grading.bestStr} higher here.
+                      </p>
+                      <p className="coach-line">Expected: {grading.refutation.moves.join(" ")}</p>
+                    </div>
+                  )}
+                  {grading.refutation && !grading.refutation.quiet && (
                     <div className="coach-why">
                       <p>
                         <strong>What goes wrong:</strong> {COLOR_NAME[engineColor]} can answer{" "}
@@ -3601,7 +3775,7 @@ export default function ChessEngineLab() {
                   </p>
                 )}
                 {moveNav("Step through the game")}
-                {viewingHistory && (
+                {reviewing && (
                   <p className="viewing-note" role="status">
                     Reviewing move {currentPly} — the board is read-only.{" "}
                     <button className="link-button" onClick={() => goToPly(plyLog.length)}>
