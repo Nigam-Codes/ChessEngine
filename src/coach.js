@@ -21,6 +21,10 @@ import {
   moveToString,
   findKing,
   generateMoves,
+  legalMoves,
+  nextContext,
+  getGameStatus,
+  EMPTY_CONTEXT,
   squareName,
   PIECE_VALUES,
   KNIGHT_JUMPS,
@@ -466,4 +470,146 @@ export function explainLine(board, line, player, { maxPlies = 4, extraCaptures =
     result = parts.join(" and ");
   }
   return { moves, first, threat, result, arrows };
+}
+
+/* ------------------------------------------------------------------ */
+/* Before the move: a question, and a blunder check                    */
+/* ------------------------------------------------------------------ */
+
+const COLOR_WORD = { w: "White", b: "Black" };
+
+/**
+ * One question for the player to ask themselves before moving, chosen from
+ * what is actually true of the position — the order is the order a strong
+ * player checks things in: threats against me, what their last move did,
+ * forcing moves for me, then my worst piece.
+ *
+ * It points without telling: it says *that* something can be won, never
+ * which move wins it. The hint ladder is there for telling.
+ */
+export function socraticPrompt(board, color, ctx = EMPTY_CONTEXT, lastMove = null) {
+  const enemy = opposite(color);
+
+  const hanging = hangingPieces(board, color);
+  if (hanging.length) {
+    const h = hanging[0];
+    return `Your ${PIECE_NAMES[h.piece[1]]} on ${squareName(h.r, h.c)} is in trouble. Move it, defend it — or is there something stronger?`;
+  }
+
+  // What did their last move point at? A newly attacked piece that is still
+  // adequately defended is worth a glance, not an alarm.
+  if (lastMove && lastMove.piece[0] === enemy) {
+    const piece = board[lastMove.toR][lastMove.toC];
+    const targets = [];
+    if (piece) {
+      for (const m of generateMoves(board, enemy, ctx)) {
+        if (m.fromR === lastMove.toR && m.fromC === lastMove.toC && m.captured && m.captured[1] !== "p") {
+          targets.push(m.captured);
+        }
+      }
+    }
+    if (targets.length) {
+      const named = [...new Set(targets.map((t) => PIECE_NAMES[t[1]]))];
+      return `${COLOR_WORD[enemy]}'s last move eyes your ${named.join(" and ")}. Is that a real threat, or is it covered?`;
+    }
+  }
+
+  const moves = legalMoves(board, color, ctx);
+  // Material that is there for the taking.
+  if (moves.some((m) => m.captured && exchangeGain(board, m.toR, m.toC, color) > 0)) {
+    return `One of ${COLOR_WORD[enemy]}'s pieces can be won. Can you find which?`;
+  }
+  // Checks — the first forcing moves to look at.
+  if (moves.some((m) => inCheck(applyMove(board, m), enemy))) {
+    return "You have a check available. Look at every check first: does any of them win something?";
+  }
+
+  // Pieces still on the square they started on are not "badly placed" —
+  // they are undeveloped, and that wants a different question. A rook on a1
+  // reaches nothing in every opening; saying so teaches nothing.
+  const home = color === WHITE ? 7 : 0;
+  const atHome = (r, c, p) =>
+    r === home &&
+    ((p[1] === "n" && (c === 1 || c === 6)) ||
+      (p[1] === "b" && (c === 2 || c === 5)) ||
+      (p[1] === "r" && (c === 0 || c === 7)));
+  const undevelopedMinors = [1, 2, 5, 6].filter((c) => {
+    const p = board[home][c];
+    return p && p[0] === color && atHome(home, c, p) && "nb".includes(p[1]);
+  }).length;
+  if (undevelopedMinors >= 2) {
+    return `${undevelopedMinors} of your minor pieces haven't moved yet. Which one can join the game with a purpose?`;
+  }
+
+  // The piece doing least, among those that have moved. Minor pieces and rooks
+  // only: a king or pawn with few moves is usually exactly where it should be.
+  let worst = null;
+  const all = generateMoves(board, color, ctx);
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (!p || p[0] !== color || !"nbr".includes(p[1]) || atHome(r, c, p)) continue;
+      const reach = all.filter((m) => m.fromR === r && m.fromC === c).length;
+      if (!worst || reach < worst.reach) worst = { r, c, p, reach };
+    }
+  }
+  if (worst && worst.reach <= 2) {
+    return `Your ${PIECE_NAMES[worst.p[1]]} on ${squareName(worst.r, worst.c)} can only reach ${worst.reach} square${worst.reach === 1 ? "" : "s"}. Where would it do more?`;
+  }
+  return "No tactics jump out. Which of your pieces is least active, and how could it improve?";
+}
+
+/**
+ * Would this move throw something away? Checked before the move is played,
+ * when blunder check is on, so the player gets one chance to look again.
+ *
+ * Two things only, both cheap and both certain:
+ *   - it allows mate in one;
+ *   - it leaves a piece the opponent can legally take and come out ahead,
+ *     by more than the move itself captured (taking a queen and leaving a
+ *     knight loose is not a blunder).
+ *
+ * Returns null, or { kind, text, square } — square being where to look.
+ */
+export function blunderCheck(board, move, color, ctx = EMPTY_CONTEXT) {
+  const enemy = opposite(color);
+  const after = applyMove(board, move);
+  const afterCtx = nextContext(ctx, move);
+  const replies = legalMoves(after, enemy, afterCtx);
+
+  for (const reply of replies) {
+    const b = applyMove(after, reply);
+    if (getGameStatus(b, color, nextContext(afterCtx, reply)) === "checkmate") {
+      return {
+        kind: "mate",
+        text: `This allows checkmate: ${moveToString(reply, after)}.`,
+        square: { r: reply.toR, c: reply.toC },
+      };
+    }
+  }
+
+  const gained = move.captured ? PIECE_VALUES[move.captured[1]] : 0;
+  let worst = null;
+  for (const h of hangingPieces(after, color)) {
+    // Hanging only counts if they can actually take it — in check they may
+    // have no legal move that does.
+    if (!replies.some((r) => r.toR === h.r && r.toC === h.c && r.captured)) continue;
+    const loss = exchangeGain(after, h.r, h.c, enemy);
+    if (loss > gained && (!worst || loss > worst.loss)) worst = { ...h, loss };
+  }
+  if (worst) {
+    const where = `${PIECE_NAMES[worst.piece[1]]} on ${squareName(worst.r, worst.c)}`;
+    const why =
+      worst.reason === "undefended"
+        ? "nothing defends it"
+        : worst.reason === "cheaper-attacker"
+          ? "something cheaper attacks it"
+          : "it is attacked more times than it is defended";
+    return {
+      kind: "hanging",
+      text: `After this, your ${where} can be taken — ${why}.`,
+      square: { r: worst.r, c: worst.c },
+    };
+  }
+  return null;
 }

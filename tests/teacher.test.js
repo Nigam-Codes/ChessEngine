@@ -18,7 +18,15 @@ import {
   WHITE,
   BLACK,
 } from "../src/engine.js";
-import { exchangeGain, hangingPieces, threatReport, explainLine, describeMove } from "../src/coach.js";
+import {
+  exchangeGain,
+  hangingPieces,
+  threatReport,
+  explainLine,
+  describeMove,
+  socraticPrompt,
+  blunderCheck,
+} from "../src/coach.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -156,6 +164,83 @@ test("describing a move depends on whose it is", () => {
   const exd5 = find(board, WHITE, "e4", "d5");
   assert.equal(describeMove(board, exd5, WHITE), "wins the pawn on d5");
   assert.equal(describeMove(board, exd5, BLACK), "takes your pawn on d5");
+});
+
+/* ---------------- The question before the move ---------------- */
+
+test("the coach's question comes from the position, in the order a player checks", () => {
+  // A piece in trouble comes first.
+  const loose = pos({ e1: "wk", c3: "wn", b4: "bp", h8: "bk" });
+  assert.match(socraticPrompt(loose, WHITE), /knight on c3 is in trouble/);
+
+  // Something to win, named only as "something" — the question must not
+  // give the answer away.
+  const prize = pos({ e1: "wk", d1: "wq", d7: "bn", h8: "bk" });
+  const q = socraticPrompt(prize, WHITE);
+  assert.match(q, /can be won/);
+  assert.doesNotMatch(q, /d7|knight/, "it points, it doesn't tell");
+
+  // A check, when nothing can be won.
+  const check = pos({ e1: "wk", a1: "wr", h8: "bk", g7: "bp", h7: "bp" });
+  assert.match(socraticPrompt(check, WHITE), /check/i);
+
+  // A buried piece — one that has moved and ended up doing nothing.
+  const buried = pos({ g1: "wk", h3: "wn", g2: "wp", h2: "wp", g5: "wp", f2: "wp", a8: "bk" });
+  assert.match(socraticPrompt(buried, WHITE), /knight on h3 can only reach/);
+});
+
+test("in the opening the question is about development, not 'buried' rooks", () => {
+  // After 1. e4 e5 every rook and most minors reach nothing — because they
+  // have not moved yet, which is a different problem with a different question.
+  let b = initialBoard();
+  const ctx = initialContext();
+  b = applyMove(b, find(b, WHITE, "e2", "e4", ctx));
+  b = applyMove(b, find(b, BLACK, "e7", "e5", ctx));
+  const q = socraticPrompt(b, WHITE, ctx);
+  assert.doesNotMatch(q, /can only reach 0/);
+  assert.match(q, /minor pieces haven't moved/);
+});
+
+test("their last move's target is pointed out", () => {
+  // Black's bishop just landed on b4, eyeing the knight on c3 — which is
+  // defended by the pawn, so it is a question, not an alarm.
+  const board = pos({ e1: "wk", c3: "wn", b2: "wp", b4: "bb", h8: "bk" });
+  const lastMove = { fromR: 0, fromC: 5, toR: 4, toC: 1, piece: "bb", captured: "" };
+  assert.match(socraticPrompt(board, WHITE, EMPTY_CONTEXT, lastMove), /last move eyes your knight/);
+});
+
+/* ---------------- Blunder check ---------------- */
+
+test("blunder check: a move that hangs the queen is caught, with where to look", () => {
+  const board = pos({ e1: "wk", d1: "wq", c6: "bp", h8: "bk" });
+  const blunder = find(board, WHITE, "d1", "d5"); // into the pawn's jaws
+  const warn = blunderCheck(board, blunder, WHITE);
+  assert.equal(warn.kind, "hanging");
+  assert.match(warn.text, /your queen on d5 can be taken/);
+  assert.deepEqual(warn.square, { r: 3, c: 3 });
+  // A safe queen move is not.
+  assert.equal(blunderCheck(board, find(board, WHITE, "d1", "d2"), WHITE), null);
+});
+
+test("blunder check: allowing mate in one is caught", () => {
+  // Fool's mate: 1. f3 e5 2. g4?? Qh4#.
+  let b = initialBoard();
+  let ctx = initialContext();
+  for (const [color, from, to] of [[WHITE, "f2", "f3"], [BLACK, "e7", "e5"]]) {
+    const m = find(b, color, from, to, ctx);
+    b = applyMove(b, m);
+  }
+  const g4 = find(b, WHITE, "g2", "g4", ctx);
+  const warn = blunderCheck(b, g4, WHITE, ctx);
+  assert.equal(warn.kind, "mate");
+  assert.match(warn.text, /Qh4/);
+});
+
+test("blunder check stays quiet about good trades", () => {
+  // Taking a queen with a knight that is then lost is a fine trade.
+  const board = pos({ e1: "wk", f3: "wn", e5: "bq", d6: "bp", h8: "bk" });
+  const take = find(board, WHITE, "f3", "e5");
+  assert.equal(blunderCheck(board, take, WHITE), null);
 });
 
 console.log(`\n${passed} tests passed.`);

@@ -761,6 +761,7 @@ button {
 
 .lg { font-weight: 700; }
 .lg-red { color: #ff6b6b; }
+.lg-orange { color: #ff9f5a; }
 .lg-green { color: #3ecf74; }
 .lg-blue { color: #6ea8fe; }
 
@@ -1462,3 +1463,49 @@ button {
 
 .app-chrome > span { flex: 1 1 14rem; }
 .app-chrome .reset { padding: 0.35rem 0.8rem; }
+
+/* ---- Teacher: explanations, only moves, blunder check ---- */
+
+.badge-only { background: rgba(79, 179, 232, 0.2); color: var(--grade-only); }
+
+.coach-praise { color: var(--grade-only); }
+
+.coach-why {
+  margin-top: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border-left: 3px solid #ff9f5a;
+  border-radius: 4px;
+  background: var(--bg-panel-2);
+}
+
+.coach-why p { margin: 0 0 0.35rem; }
+
+.coach-line {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.engine-plan {
+  margin: 0.6rem 0 0;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The blunder check asks once, above the board, without blocking it. */
+.blunder-check {
+  max-width: 560px;
+  margin: 0.5rem 0 0;
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  border: 1px solid var(--check-red);
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  font-size: 0.92rem;
+}
+
+.blunder-check > span { flex: 1 1 16rem; }
+.blunder-check .reset { padding: 0.35rem 0.8rem; }

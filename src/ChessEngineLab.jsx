@@ -21,6 +21,8 @@ import {
   isOnlyMove,
   explainLine,
   describeMove,
+  socraticPrompt,
+  blunderCheck,
   threatReport,
   verdictForLoss,
   PIECE_NAMES,
@@ -218,6 +220,20 @@ export default function ChessEngineLab() {
   const [premove, setPremove] = useState(null);
   // Which step of the guided post-mortem is showing, or null when it is closed.
   const [walkStep, setWalkStep] = useState(null);
+  // Blunder check: in teacher mode, pause a move that throws something away
+  // and give one chance to look again. Opt-in, and remembered.
+  const [blunderCheckOn, setBlunderCheckOn] = useState(() => {
+    try {
+      return localStorage.getItem("chess-lab-blunder-check-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+  // A move held back by the blunder check: { move, warning }.
+  const [pendingMove, setPendingMove] = useState(null);
+  // "Show me": the coach's explanation drawn on the position it is about.
+  // { ply, arrows } — active only while the board is showing that ply.
+  const [coachLens, setCoachLens] = useState(null);
   const turnStartRef = useRef(null);
   const [startMode, setStartMode] = useState("standard"); // standard|midgame|endgame
   const [startDifficulty, setStartDifficulty] = useState("balanced");
@@ -401,7 +417,9 @@ export default function ChessEngineLab() {
       setTelemetry({ ...result, board: boardRef.current });
       setViewPly(null); // the engine moved; the live game is the thing to show
       if (msg.coach) {
-        setCoachReport(msg.coach);
+        // The position the explanation is about is the one right after your
+        // move — the next entry in the log, once this reply is appended.
+        setCoachReport({ ...msg.coach, afterPly: plyLogRef.current.length });
         if (msg.coach.playedScore != null && msg.coach.best) {
           // One grade record — winning chance lost decides it, centipawns
           // describe it — shared by the habit tracker and the review.
@@ -725,7 +743,29 @@ export default function ChessEngineLab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [premove, thinking, gameOver, settingUp, turn, controlledColor, board, ctx]);
 
+  /**
+   * Play a move the player chose by hand — through the blunder check, when it
+   * is on. Premoves and moves from the other device skip it: one was decided
+   * in advance, the other is not ours to question.
+   */
+  const commitMove = (move) => {
+    if (teacherMode && blunderCheckOn && opponent === "engine" && !timed) {
+      const warning = blunderCheck(board, move, playerColor, ctx);
+      if (warning) {
+        setSelected(null);
+        setPendingMove({ move, warning });
+        playSound("illegal");
+        return;
+      }
+    }
+    setPendingMove(null);
+    playMove(move);
+  };
+
   const handleSquareClick = (r, c) => {
+    // A click elsewhere while the blunder check is asking means "no, let me
+    // look again" — the click then does whatever it would have done.
+    if (pendingMove) setPendingMove(null);
     if (drawMode) return; // clicks draw, they don't move pieces
     // Any left click wipes the sketch, like on chess.com.
     if (userArrows.length || userHighlights.length) {
@@ -784,7 +824,7 @@ export default function ChessEngineLab() {
     const move =
       matches[0] || targets.find((m) => m.castle && m.toR === r && m.rook.fromC === c);
     if (move) {
-      playMove(move);
+      commitMove(move);
       return;
     }
 
@@ -920,6 +960,8 @@ export default function ChessEngineLab() {
     setPromotionChoice(null);
     setViewPly(null);
     setPremove(null);
+    setPendingMove(null);
+    setCoachLens(null);
     turnStartRef.current = nextTimed ? Date.now() : null;
     setPlyLog([]);
     setReviewGrades(null);
@@ -1443,27 +1485,51 @@ export default function ChessEngineLab() {
   // Turn the raw coach report into display-ready grading.
   const grading = useMemo(() => {
     if (!coachReport || coachReport.playedScore == null || !coachReport.best) return null;
-    const { played, best, bestScore, playedScore } = coachReport;
+    const { played, best, bestScore, playedScore, secondScore, playedLine, board: before } = coachReport;
     const isBest =
       played.fromR === best.fromR && played.fromC === best.fromC &&
       played.toR === best.toR && played.toC === best.toC;
-    const graded = isBest
-      ? { verdict: "Best move!", tone: "good" }
-      : classifyMove(bestScore, playedScore, playerColor);
+    const only = isBest && isOnlyMove(bestScore, secondScore, playerColor);
+    const graded = only
+      ? { verdict: "Only move!", tone: "good", bucket: "only" }
+      : isBest
+        ? { verdict: "Best move!", tone: "good", bucket: "best" }
+        : classifyMove(bestScore, playedScore, playerColor);
+    // For a move that cost something, say *why*: what the engine expects to
+    // happen next, narrated from the line it actually searched.
+    const costly = ["inaccuracy", "mistake", "blunder"].includes(graded.bucket);
+    let refutation = null;
+    if (costly && playedLine && playedLine.length) {
+      const after = applyMove(before, played);
+      refutation = explainLine(after, playedLine, playerColor, {
+        extraCaptures: played.captured ? [played.captured] : [],
+      });
+      refutation.arrows = [
+        { from: [played.fromR, played.fromC], to: [played.toR, played.toC], color: "red" },
+        ...refutation.arrows,
+      ];
+    }
     return {
       ...graded,
       isBest,
-      playedStr: moveToString(played, coachReport.board),
-      bestStr: moveToString(best, coachReport.board),
+      only,
+      playedStr: moveToString(played, before),
+      bestStr: moveToString(best, before),
+      bestDoes: isBest ? null : describeMove(before, best, playerColor),
+      refutation,
+      afterPly: coachReport.afterPly,
       playedScore,
       bestScore,
     };
   }, [coachReport, playerColor]);
 
   const threatSquares = useMemo(() => {
-    if (!teacherMode || !threats) return new Set();
-    return new Set(threats.squares.map((s) => `${s.r}-${s.c}`));
-  }, [teacherMode, threats]);
+    const set = new Set();
+    if (pendingMove) set.add(`${pendingMove.warning.square.r}-${pendingMove.warning.square.c}`);
+    if (!teacherMode || !threats) return set;
+    for (const s of threats.squares) set.add(`${s.r}-${s.c}`);
+    return set;
+  }, [teacherMode, threats, pendingMove]);
 
   const hintSquares = useMemo(() => {
     if (!teacherMode || !hint) return new Set();
@@ -1563,6 +1629,7 @@ export default function ChessEngineLab() {
     // that was played against the move that should have been, and the live
     // coaching arrows would only be noise over a position from the past.
     if (activeStep) return activeStep.arrows;
+    if (coachLens && viewPly === coachLens.ply) return coachLens.arrows;
     const arrows = [];
     if (lastMove && lastMove.piece[0] === engineColor) {
       arrows.push({
@@ -1581,7 +1648,7 @@ export default function ChessEngineLab() {
       });
     }
     return arrows;
-  }, [teacherMode, lastMove, threats, hint, hintLevel, engineColor, activeStep]);
+  }, [teacherMode, lastMove, threats, hint, hintLevel, engineColor, activeStep, coachLens, viewPly]);
 
   // Everything drawn on the board — coach arrows, your sketched arrows, and
   // the drag preview — flipped together to match the display orientation.
@@ -1962,13 +2029,11 @@ export default function ChessEngineLab() {
   };
 
   // A Socratic prompt for the coach panel — a question, not an answer.
+  // The question to ask yourself before moving, read off the position itself.
   const socratic = useMemo(() => {
-    if (threats && threats.warnings.length > 0) {
-      return "What is your opponent threatening right now?";
-    }
-    if (lastMove) return "What changed after that last move — which squares opened up?";
-    return "Which of your pieces is least active, and can you improve it?";
-  }, [threats, lastMove]);
+    if (!teacherMode || turn !== playerColor || gameOver) return "";
+    return socraticPrompt(board, playerColor, ctx, lastMove);
+  }, [teacherMode, turn, playerColor, gameOver, board, ctx, lastMove]);
 
   // Blitz's payoff: did accuracy hold up when the clock got low? Grades come
   // back in ply order, so they line up with the clock readings in plyLog.
@@ -2281,6 +2346,28 @@ export default function ChessEngineLab() {
             </p>
           )}
 
+          {pendingMove && (
+            <div className="blunder-check" role="alertdialog" aria-label="Blunder check">
+              <span>
+                <strong>Blunder check:</strong> {pendingMove.warning.text} Play{" "}
+                <strong>{moveToString(pendingMove.move, board)}</strong> anyway?
+              </span>
+              <button className="reset" onClick={() => setPendingMove(null)}>
+                Let me look again
+              </button>
+              <button
+                className="reset"
+                onClick={() => {
+                  const { move } = pendingMove;
+                  setPendingMove(null);
+                  playMove(move);
+                }}
+              >
+                Play it anyway
+              </button>
+            </div>
+          )}
+
           {drawOffer && (
             <div className="draw-offer" role="alertdialog" aria-label="Draw offer">
               <span>
@@ -2419,7 +2506,7 @@ export default function ChessEngineLab() {
                     autoFocus={m.promotion[1] === "q"}
                     onClick={(e) => {
                       e.stopPropagation();
-                      playMove(m);
+                      commitMove(m);
                     }}
                     aria-label={`Promote to ${PROMOTION_NAMES[m.promotion[1]]}`}
                     title={PROMOTION_NAMES[m.promotion[1]]}
@@ -2512,7 +2599,12 @@ export default function ChessEngineLab() {
 
           {teacherMode && boardArrows.length > 0 && (
             <p className="arrow-legend">
-              {activeStep ? (
+              {coachLens && viewPly === coachLens.ply ? (
+                <>
+                  Arrows: <span className="lg lg-red">red</span> = your move
+                  {" · "}<span className="lg lg-orange">orange</span> = what the engine expects next, in order
+                </>
+              ) : activeStep ? (
                 // A walkthrough step redefines what the arrows mean, so the
                 // legend has to follow or it is actively misleading.
                 <>
@@ -2730,6 +2822,27 @@ export default function ChessEngineLab() {
                   onChange={(e) => setTeacherMode(e.target.checked)}
                 />
                 <span>Teacher mode</span>
+              </label>
+            )}
+            {!vsHuman && !timed && teacherMode && (
+              <label
+                className="teacher-toggle"
+                title="Before a move that hangs a piece or allows mate in one, stop and ask once"
+              >
+                <input
+                  type="checkbox"
+                  checked={blunderCheckOn}
+                  onChange={(e) => {
+                    setBlunderCheckOn(e.target.checked);
+                    setPendingMove(null);
+                    try {
+                      localStorage.setItem("chess-lab-blunder-check-v1", e.target.checked ? "1" : "0");
+                    } catch {
+                      // not remembered; still works this session
+                    }
+                  }}
+                />
+                <span>Blunder check</span>
               </label>
             )}
             <label className="teacher-toggle" title="Hide the pieces and play from the move list — the classic visualization exercise">
@@ -3062,17 +3175,47 @@ export default function ChessEngineLab() {
               <h2>Coach</h2>
               {grading ? (
                 <div className="coach-grade">
-                  <span className={`badge badge-${grading.tone}`}>{grading.verdict}</span>
+                  <span className={`badge badge-${grading.only ? "only" : grading.tone}`}>
+                    {grading.verdict}
+                  </span>
                   <p>
                     You played <strong>{grading.playedStr}</strong>{" "}
                     ({formatScore(grading.playedScore)}).
                     {!grading.isBest && (
                       <>
                         {" "}Coach preferred <strong>{grading.bestStr}</strong>{" "}
-                        ({formatScore(grading.bestScore)}).
+                        ({formatScore(grading.bestScore)}) — it {grading.bestDoes}.
                       </>
                     )}
                   </p>
+                  {grading.only && (
+                    <p className="coach-praise">
+                      That was the only move that held — every alternative was a mistake or worse.
+                    </p>
+                  )}
+                  {grading.refutation && (
+                    <div className="coach-why">
+                      <p>
+                        <strong>What goes wrong:</strong> {COLOR_NAME[engineColor]} can answer{" "}
+                        <strong>{grading.refutation.moves[0]}</strong>, which{" "}
+                        {grading.refutation.first}.
+                        {grading.refutation.threat && <> {grading.refutation.threat}</>}
+                      </p>
+                      <p className="coach-line">
+                        Expected: {grading.refutation.moves.join(" ")}
+                        {grading.refutation.result && <> — {grading.refutation.result}.</>}
+                      </p>
+                      <button
+                        className="link-button"
+                        onClick={() => {
+                          setCoachLens({ ply: grading.afterPly, arrows: grading.refutation.arrows });
+                          goToPly(grading.afterPly);
+                        }}
+                      >
+                        Show me on the board
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="muted">
@@ -3090,9 +3233,7 @@ export default function ChessEngineLab() {
               {threats && threats.warnings.length === 0 && grading && (
                 <p className="muted">No immediate tactics against you. Keep developing.</p>
               )}
-              {!gameOver && turn === playerColor && !thinking && (
-                <p className="socratic">Coach asks: {socratic}</p>
-              )}
+              {socratic && !thinking && <p className="socratic">Coach asks: {socratic}</p>}
               <div className="hint-row">
                 <button
                   className="reset"
@@ -3207,6 +3348,7 @@ export default function ChessEngineLab() {
           <section className="panel" aria-label="Why this move">
             <h2>Why this move?</h2>
             {telemetry && telemetry.candidates.length > 0 ? (
+              <>
               <ol className="candidates">
                 {telemetry.candidates.slice(0, 3).map((cand, i) => (
                   <li key={i} className={i === 0 ? "chosen" : ""}>
@@ -3216,6 +3358,13 @@ export default function ChessEngineLab() {
                   </li>
                 ))}
               </ol>
+              {telemetry.line && telemetry.line.length > 1 && (
+                <p className="engine-plan">
+                  <span className="muted small">Its plan:</span>{" "}
+                  {explainLine(telemetry.board, telemetry.line, engineColor, { maxPlies: 5 }).moves.join(" ")}
+                </p>
+              )}
+              </>
             ) : (
               <p className="muted">
                 After the engine moves, its top three candidate moves and their
