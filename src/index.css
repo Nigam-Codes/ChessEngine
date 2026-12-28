@@ -1509,3 +1509,18 @@ button {
 
 .blunder-check > span { flex: 1 1 16rem; }
 .blunder-check .reset { padding: 0.35rem 0.8rem; }
+
+/* ---- Your mistakes ---- */
+
+.tag-mistakes { background: rgba(255, 107, 107, 0.16); color: var(--check-red); }
+
+.saved-note {
+  margin: 0 0 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--check-red);
+  border-radius: 4px;
+  background: var(--bg-panel-2);
+  font-size: 0.86rem;
+}
+
+.learn-empty { margin: 0 0 1rem; max-width: 640px; }

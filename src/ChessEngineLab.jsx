@@ -38,6 +38,7 @@ import { THEMES, loadTheme, applyTheme } from "./themes.js";
 import { isNative } from "./pwa.js";
 import { cardModel, drawCard, CARD_WIDTH, CARD_HEIGHT } from "./share.js";
 import { buildWalkthrough } from "./walkthrough.js";
+import { mistakeFrom, recordMistakes } from "./mistakes.js";
 import { useOnlineSession, loadSession, saveSession } from "./useOnlineSession.js";
 import {
   encodeMove,
@@ -425,6 +426,23 @@ export default function ChessEngineLab() {
           // describe it — shared by the habit tracker and the review.
           const grade = moveGrade(msg.coach.bestScore, msg.coach.playedScore, pc);
           recordHabitEvents(gradingEvents(grade));
+          // A mistake or blunder is kept, to come back as a drill in Learn.
+          const { bucket, verdict } = verdictForLoss(grade);
+          if (bucket === "mistake" || bucket === "blunder") {
+            recordMistakes([
+              mistakeFrom({
+                board: msg.coach.board,
+                ctx: msg.coach.ctx,
+                color: pc,
+                played: msg.coach.played,
+                best: msg.coach.best,
+                goodMoves: msg.coach.goodMoves,
+                playedLine: msg.coach.playedLine,
+                verdict,
+                wpLoss: grade.wpLoss,
+              }),
+            ]);
+          }
           setGradeLog((g) => [
             ...g,
             { moveStr: moveToString(msg.coach.played, msg.coach.board), ...grade },
@@ -1617,6 +1635,42 @@ export default function ChessEngineLab() {
     },
     [walkthrough, goToPly]
   );
+
+  // After a review, keep your own mistakes and blunders as drills. Not in
+  // hot-seat, where the moves belong to two people at one keyboard — the same
+  // reason the habit tracker pauses there.
+  const [savedMistakes, setSavedMistakes] = useState(0);
+  useEffect(() => {
+    if (!reviewGrades || opponent === "human") {
+      setSavedMistakes(0);
+      return;
+    }
+    const entries = [];
+    for (const g of reviewGrades) {
+      if (g.color !== playerColor) continue;
+      const { bucket, verdict } = verdictForLoss(g);
+      if (bucket !== "mistake" && bucket !== "blunder") continue;
+      const ply = plyLog[g.ply];
+      if (!ply) continue;
+      entries.push(
+        mistakeFrom({
+          board: ply.board,
+          ctx: ply.ctx,
+          color: g.color,
+          played: ply.played,
+          best: g.best,
+          goodMoves: g.goodMoves,
+          playedLine: g.playedLine,
+          verdict,
+          wpLoss: g.wpLoss,
+        })
+      );
+    }
+    recordMistakes(entries);
+    setSavedMistakes(entries.length);
+    // Saved once per review; plyLog and colour are fixed once a game is over.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewGrades]);
 
   // A new game, or a fresh review, invalidates whatever step was open.
   useEffect(() => {
@@ -2860,6 +2914,12 @@ export default function ChessEngineLab() {
           {teacherMode && gameOver && (
             <section className="panel panel-walk" aria-label="Guided walkthrough">
               <h2>Step-by-step</h2>
+              {savedMistakes > 0 && (
+                <p className="saved-note">
+                  Saved {savedMistakes} position{savedMistakes > 1 ? "s" : ""} to practise in{" "}
+                  <strong>Learn → Your mistakes</strong>.
+                </p>
+              )}
               {!reviewGrades ? (
                 // The walkthrough needs the full review, and against the engine
                 // the only other way to start one is the result card — which is
@@ -3092,6 +3152,12 @@ export default function ChessEngineLab() {
           {!vsHuman && review && (
             <section className="panel panel-review" aria-label="Game review">
               <h2>Game review</h2>
+              {!teacherMode && savedMistakes > 0 && (
+                <p className="saved-note">
+                  Saved {savedMistakes} position{savedMistakes > 1 ? "s" : ""} to practise in{" "}
+                  <strong>Learn → Your mistakes</strong>.
+                </p>
+              )}
               <p className="review-result">
                 {statusText(status, turn, false, playerColor, false, flagged, ended)}
               </p>

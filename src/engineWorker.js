@@ -16,7 +16,7 @@
  *   { type: "hint", result }
  */
 import { bestMove, bestMoveWithin, moveToString } from "./engine.js";
-import { moveGrade, isOnlyMove } from "./coach.js";
+import { moveGrade, isOnlyMove, winLoss } from "./coach.js";
 import { generatePosition } from "./positions.js";
 
 const sameMove = (a, b) =>
@@ -46,7 +46,14 @@ function gradePly(board, color, played, depth, ctx, budgetMs = 0) {
     // after its own choice, why that one was better.
     playedLine: match ? match.pv : [],
     bestLine: analysis.allMoves[0] ? analysis.allMoves[0].pv : [],
+    // Every move as good as the best one, within a sliver of winning chance —
+    // so a drill built from this position accepts any of them, not only the
+    // one the engine happened to rank first.
+    goodMoves: analysis.allMoves
+      .filter((m) => winLoss(analysis.score, m.score, color) <= 2)
+      .map((m) => ({ from: [m.move.fromR, m.move.fromC], to: [m.move.toR, m.move.toC] })),
     depth: analysis.depth,
+    ctx,
     // The position both moves were played from, so the caller can name them
     // in short algebraic without having to remember which board that was.
     board,
@@ -95,6 +102,7 @@ self.onmessage = (event) => {
           only: isBest && isOnlyMove(g.bestScore, g.secondScore, ply.color),
           playedLine: g.playedLine,
           bestLine: g.bestLine,
+          goodMoves: g.goodMoves,
           depth: g.depth,
         });
       }

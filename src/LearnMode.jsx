@@ -1,31 +1,63 @@
 import React, { useMemo, useState } from "react";
 import {
-  WHITE, BLACK, legalMoves, applyMove, cloneBoard, squareName,
+  WHITE, BLACK, opposite, legalMoves, applyMove, cloneBoard, squareName,
   EMPTY_CONTEXT, nextContext,
 } from "./engine.js";
 import { GLYPHS } from "./MiniBoard.jsx";
 import ArrowLayer from "./Arrows.jsx";
 import { DRILLS } from "./drills.js";
+import {
+  loadMistakes,
+  saveMistakes,
+  answerMistake,
+  practiceOrder,
+  dueMistakes,
+  mistakeToDrill,
+} from "./mistakes.js";
 
 /**
  * Learn mode — "select and play" tutorials. Each drill puts a tactic on a
- * real board: you find and play the key move yourself (you're always
- * White here), a scripted opponent replies, and every step explains what
- * just happened. Wrong tries get feedback instead of a lost game.
+ * real board: you find and play the key move yourself, a scripted opponent
+ * replies, and every step explains what just happened. Wrong tries get
+ * feedback instead of a lost game.
+ *
+ * Built-in drills are played as White. "Your mistakes" are positions from
+ * your own games, played as whichever side you were — so a drill may set
+ * `color`, and the board turns to match.
  */
-const CATEGORIES = ["All", "Offense", "Defense", "Strategy", "Opening", "Endgame"];
+const MISTAKES = "Your mistakes";
+const CATEGORIES = ["All", "Offense", "Defense", "Strategy", "Opening", "Endgame", MISTAKES];
 const TAG_CLASS = {
   Offense: "tag-offense",
   Defense: "tag-defense",
   Strategy: "tag-strategy",
   Opening: "tag-opening",
   Endgame: "tag-endgame",
+  [MISTAKES]: "tag-mistakes",
 };
 
 export default function LearnMode() {
   const [category, setCategory] = useState("All");
   const [drillIndex, setDrillIndex] = useState(0);
-  const drill = DRILLS[drillIndex];
+  // Your saved mistakes, read once when Learn opens and kept in step with
+  // storage as you practise them.
+  const [mistakes, setMistakes] = useState(loadMistakes);
+  const [now] = useState(() => Date.now());
+  // The practice order is fixed for as long as Learn is open. Answering one
+  // reschedules it, and re-sorting then would slide a different position
+  // under the drill you are in the middle of.
+  const [order] = useState(() => practiceOrder(mistakes, now).map((m) => m.id));
+  const mistakeDrills = useMemo(() => {
+    const byId = new Map(mistakes.map((m) => [m.id, m]));
+    return order.filter((id) => byId.has(id)).map((id) => mistakeToDrill(byId.get(id), now));
+  }, [mistakes, order, now]);
+  const dueCount = useMemo(() => dueMistakes(mistakes, now).length, [mistakes, now]);
+  const DRILLS_ALL = useMemo(() => [...DRILLS, ...mistakeDrills], [mistakeDrills]);
+  const drill = DRILLS_ALL[drillIndex] || DRILLS[0];
+  // The side you play in this drill.
+  const side = drill.color || WHITE;
+  // A miss on a saved mistake counts once per attempt, however many tries.
+  const [missed, setMissed] = useState(false);
   const [board, setBoard] = useState(() => cloneBoard(drill.position));
   // Castling rights / en-passant target for this drill. Most drills are
   // constructed positions with neither, so the default is EMPTY_CONTEXT and
@@ -42,8 +74,9 @@ export default function LearnMode() {
 
   const loadDrill = (i) => {
     setDrillIndex(i);
-    setBoard(cloneBoard(DRILLS[i].position));
-    setCtx(DRILLS[i].context || EMPTY_CONTEXT);
+    setBoard(cloneBoard(DRILLS_ALL[i].position));
+    setCtx(DRILLS_ALL[i].context || EMPTY_CONTEXT);
+    setMissed(false);
     setStepIndex(0);
     setSelected(null);
     setLastMove(null);
@@ -53,10 +86,10 @@ export default function LearnMode() {
 
   const targets = useMemo(() => {
     if (!selected || done) return [];
-    return legalMoves(board, WHITE, ctx).filter(
+    return legalMoves(board, side, ctx).filter(
       (m) => m.fromR === selected.r && m.fromC === selected.c
     );
-  }, [board, selected, done, ctx]);
+  }, [board, selected, done, ctx, side]);
 
   const handleClick = (r, c) => {
     if (done) return;
@@ -71,10 +104,26 @@ export default function LearnMode() {
           a.from[0] === move.fromR && a.from[1] === move.fromC &&
           a.to[0] === move.toR && a.to[1] === move.toC
       );
+      // Practising a saved mistake moves it along the spacing schedule: right
+      // first time and it comes back later; a miss and it comes back soon.
+      const schedule = (right) => {
+        if (!drill.mistakeId) return;
+        setMistakes((list) => {
+          const next = list.map((m) => (m.id === drill.mistakeId ? answerMistake(m, right) : m));
+          saveMistakes(next);
+          return next;
+        });
+      };
       if (!correct) {
         const trap = (step.traps || []).find(
-          (t) => t.to[0] === move.toR && t.to[1] === move.toC
+          (t) =>
+            t.to[0] === move.toR && t.to[1] === move.toC &&
+            (!t.from || (t.from[0] === move.fromR && t.from[1] === move.fromC))
         );
+        if (!missed) {
+          setMissed(true);
+          schedule(false);
+        }
         setFeedback({
           tone: "bad",
           text: trap
@@ -90,7 +139,7 @@ export default function LearnMode() {
       let nextCtx = nextContext(ctx, move);
       let last = move;
       if (step.reply) {
-        const reply = legalMoves(next, BLACK, nextCtx).find(
+        const reply = legalMoves(next, opposite(side), nextCtx).find(
           (m) =>
             m.fromR === step.reply.from[0] && m.fromC === step.reply.from[1] &&
             m.toR === step.reply.to[0] && m.toC === step.reply.to[1]
@@ -102,6 +151,7 @@ export default function LearnMode() {
         }
       }
       const isLastStep = stepIndex + 1 >= drill.steps.length;
+      if (isLastStep && !missed) schedule(true);
       setCtx(nextCtx);
       setBoard(next);
       setLastMove(last);
@@ -115,7 +165,7 @@ export default function LearnMode() {
       return;
     }
     const piece = board[r][c];
-    if (piece && piece[0] === WHITE) {
+    if (piece && piece[0] === side) {
       setSelected(selected && selected.r === r && selected.c === c ? null : { r, c });
     } else {
       setSelected(null);
@@ -127,13 +177,13 @@ export default function LearnMode() {
       ? [{ ...step.hint.arrow, color: "green" }]
       : [];
 
-  const visible = DRILLS.map((d, i) => ({ drill: d, index: i })).filter(
+  const visible = DRILLS_ALL.map((d, i) => ({ drill: d, index: i })).filter(
     ({ drill: d }) => category === "All" || d.tactic === category
   );
 
   const pickCategory = (cat) => {
     setCategory(cat);
-    const first = DRILLS.findIndex((d) => cat === "All" || d.tactic === cat);
+    const first = DRILLS_ALL.findIndex((d) => cat === "All" || d.tactic === cat);
     if (first !== -1 && (cat !== "All" && drill.tactic !== cat)) loadDrill(first);
   };
 
@@ -147,10 +197,16 @@ export default function LearnMode() {
             onClick={() => pickCategory(cat)}
             aria-pressed={cat === category}
           >
-            {cat}
+            {cat === MISTAKES && dueCount > 0 ? `${cat} (${dueCount} due)` : cat}
           </button>
         ))}
       </div>
+      {category === MISTAKES && visible.length === 0 && (
+        <p className="muted learn-empty">
+          No saved mistakes yet. Play with Teacher mode on, or press Review after a game —
+          every mistake and blunder the coach finds lands here, to practise until it sticks.
+        </p>
+      )}
       <div className="drill-nav" role="tablist" aria-label="Drills">
         {visible.map(({ drill: d, index: i }, n) => (
           <button
@@ -167,9 +223,17 @@ export default function LearnMode() {
 
       <div className="learn-layout">
         <div className="board-column">
-          <div className="board" role="grid" aria-label="Drill board, you play White">
-            {board.map((row, r) =>
-              row.map((piece, c) => {
+          <div
+            className="board"
+            role="grid"
+            aria-label={`Drill board, you play ${side === WHITE ? "White" : "Black"}`}
+          >
+            {board.map((row, dr) =>
+              row.map((_, dc) => {
+                // Display coordinates follow the side you play.
+                const r = side === BLACK ? 7 - dr : dr;
+                const c = side === BLACK ? 7 - dc : dc;
+                const piece = board[r][c];
                 const dark = (r + c) % 2 === 1;
                 const isSelected = selected && selected.r === r && selected.c === c;
                 const isTarget = targets.some((m) => m.toR === r && m.toC === c);
@@ -201,13 +265,23 @@ export default function LearnMode() {
                     {isTarget && (
                       <span className={"dot" + (piece ? " dot-capture" : "")} aria-hidden="true" />
                     )}
-                    {c === 0 && <span className="coord coord-rank" aria-hidden="true">{8 - r}</span>}
-                    {r === 7 && <span className="coord coord-file" aria-hidden="true">{"abcdefgh"[c]}</span>}
+                    {dc === 0 && <span className="coord coord-rank" aria-hidden="true">{8 - r}</span>}
+                    {dr === 7 && <span className="coord coord-file" aria-hidden="true">{"abcdefgh"[c]}</span>}
                   </button>
                 );
               })
             )}
-            <ArrowLayer arrows={arrows} />
+            <ArrowLayer
+              arrows={
+                side === BLACK
+                  ? arrows.map((a) => ({
+                      ...a,
+                      from: [7 - a.from[0], 7 - a.from[1]],
+                      to: [7 - a.to[0], 7 - a.to[1]],
+                    }))
+                  : arrows
+              }
+            />
           </div>
         </div>
 
@@ -229,7 +303,7 @@ export default function LearnMode() {
             {done && (
               <p className="drill-task drill-done" role="status">
                 ✔ Drill complete!
-                {drillIndex < DRILLS.length - 1 && " Try the next one."}
+                {drillIndex < DRILLS_ALL.length - 1 && " Try the next one."}
               </p>
             )}
 
@@ -269,10 +343,12 @@ export default function LearnMode() {
           <section className="panel" aria-label="How Learn mode works">
             <h2>How this works</h2>
             <p className="muted small">
-              You play White in every drill. Click a piece, then a highlighted
-              square, and try to find the tactic yourself. Wrong tries are
-              explained, not punished — and the Hint button draws the answer
-              as a green arrow.
+              Click a piece, then a highlighted square, and try to find the
+              tactic yourself. Wrong tries are explained, not punished — and
+              the Hint button draws the answer as a green arrow. Built-in
+              drills are played as White; your own mistakes as the side you
+              were, and they come back on a schedule — sooner when you miss
+              them, later when you get them right.
             </p>
           </section>
         </aside>
