@@ -90,7 +90,7 @@ test("a positional mistake is called positional, not dressed up as a tactic", ()
   const better = find(board, WHITE, "g1", "f3");
   const plyLog = [{ board, played, color: WHITE, ctx: EMPTY_CONTEXT }];
   const grades = [
-    { ply: 0, color: WHITE, loss: 90, playedStr: "Nh3", bestStr: "Nf3", best: better },
+    { ply: 0, color: WHITE, loss: 45, wpLoss: 6.5, playedStr: "Nh3", bestStr: "Nf3", best: better },
   ];
   const [step] = buildWalkthrough({ grades, plyLog });
   assert.equal(step.bucket, "inaccuracy");

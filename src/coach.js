@@ -4,7 +4,8 @@
  * Nothing here affects how the engine plays; these functions read a
  * position and produce human explanations for it:
  *   - classifyMove   — grade the player's move against the engine's best
- *   - hangingPieces  — pieces that can simply be taken
+ *   - moveGrade      — the same, as a record every other panel can share
+ *   - hangingPieces  — pieces that lose material if they are taken
  *   - findForks      — one piece attacking two or more valuable targets
  *   - findPins       — pieces frozen against their own king
  *   - threatReport   — the above bundled into readable warnings for White
@@ -14,6 +15,10 @@ import {
   WHITE,
   BLACK,
   opposite,
+  cloneBoard,
+  applyMove,
+  inCheck,
+  moveToString,
   findKing,
   generateMoves,
   squareName,
@@ -74,10 +79,56 @@ export function attackers(board, r, c, byColor) {
 }
 
 /**
- * Pieces of `color` that are "hanging": the opponent attacks them and
- * either nothing defends them, or the cheapest attacker is worth less
- * than the piece (a pawn attacking your queen means the queen must move,
- * defended or not).
+ * What `byColor` comes out with, in centipawns, if it starts capturing on
+ * (r, c) and both sides keep recapturing with their cheapest piece for as
+ * long as it pays — a static exchange evaluation.
+ *
+ * Played out on a copy of the board, one capture at a time, so a piece that
+ * was hiding behind another (a rook behind a rook, a queen behind a bishop)
+ * joins in as soon as the one in front of it has gone. Each side may also
+ * stop at any point, which is what the unwinding at the end decides.
+ */
+export function exchangeGain(board, r, c, byColor) {
+  const b = cloneBoard(board);
+  const cheapest = (side) => {
+    const list = attackers(b, r, c, side);
+    if (!list.length) return null;
+    return list.reduce((m, a) => (PIECE_VALUES[a.piece[1]] < PIECE_VALUES[m.piece[1]] ? a : m));
+  };
+  const take = (from) => {
+    b[r][c] = b[from.r][from.c];
+    b[from.r][from.c] = "";
+  };
+
+  const first = cheapest(byColor);
+  if (!first || !b[r][c]) return 0;
+  const gain = [PIECE_VALUES[b[r][c][1]]];
+  take(first);
+  let side = opposite(byColor);
+  for (;;) {
+    const next = cheapest(side);
+    if (!next) break;
+    // What this capture wins, minus everything the exchange had given so far.
+    gain.push(PIECE_VALUES[b[r][c][1]] - gain[gain.length - 1]);
+    take(next);
+    side = opposite(side);
+  }
+  // Unwind: at each step the side to move may decline to recapture.
+  for (let d = gain.length - 1; d > 0; d--) {
+    gain[d - 1] = -Math.max(-gain[d - 1], gain[d]);
+  }
+  return gain[0] + 0; // normalise the -0 an even trade unwinds to
+}
+
+/**
+ * Pieces of `color` the opponent can win material from right now. Three ways
+ * that happens, each worded differently for the player:
+ *   - undefended: nothing protects it at all;
+ *   - cheaper-attacker: something worth less is attacking it;
+ *   - outnumbered: defended, but attacked more times than it is defended
+ *     (or defended only by pieces too valuable to recapture with).
+ * Decided by exchangeGain, so a piece that is attacked but safely defended
+ * is left alone — the coach never cries wolf about a trade.
  */
 export function hangingPieces(board, color) {
   const enemy = opposite(color);
@@ -88,13 +139,16 @@ export function hangingPieces(board, color) {
       if (!piece || piece[0] !== color || piece[1] === "k") continue;
       const attack = attackers(board, r, c, enemy);
       if (attack.length === 0) continue;
+      if (exchangeGain(board, r, c, enemy) <= 0) continue;
       const defense = attackers(board, r, c, color);
       const cheapest = Math.min(...attack.map((a) => PIECE_VALUES[a.piece[1]]));
-      if (defense.length === 0) {
-        hanging.push({ r, c, piece, reason: "undefended" });
-      } else if (cheapest < PIECE_VALUES[piece[1]]) {
-        hanging.push({ r, c, piece, reason: "cheaper-attacker" });
-      }
+      const reason =
+        defense.length === 0
+          ? "undefended"
+          : cheapest < PIECE_VALUES[piece[1]]
+            ? "cheaper-attacker"
+            : "outnumbered";
+      hanging.push({ r, c, piece, reason });
     }
   }
   return hanging;
@@ -163,36 +217,115 @@ export function findPins(board, color) {
   return pins;
 }
 
+/* ------------------------------------------------------------------ */
+/* Grading                                                             */
+/* ------------------------------------------------------------------ */
+
 /**
- * Grade the player's move by how many centipawns it gave up compared to
- * the engine's best move in the same position (both scored exactly, by
- * the same search).
+ * Centipawns to a win probability in 0..1 — the standard logistic behind
+ * every eval bar. Lives here because grading is built on it; share.js
+ * re-exports it for the game card.
  */
-export function classifyMove(bestScore, playedScore, color = WHITE) {
-  // Scores are from White's perspective, so a Black player's loss is inverted.
-  return verdictForLoss(lossFor(bestScore, playedScore, color));
+export function winProbability(cp) {
+  if (!Number.isFinite(cp)) return 0.5;
+  return 1 / (1 + Math.pow(10, -cp / 400));
+}
+
+/** The mover's winning chances, in percent, for a White-relative score. */
+export function winChance(cp, color = WHITE) {
+  const p = winProbability(cp);
+  return 100 * (color === WHITE ? p : 1 - p);
 }
 
 /**
  * How many centipawns a move gave up, from the mover's point of view.
  * Engine scores are always from White's perspective, so Black's loss is the
- * inverse. Every grading path in the app funnels through this.
+ * inverse. Kept for *describing* a mistake ("it cost about a pawn"); grades
+ * are decided by winLoss below.
  */
 export function lossFor(bestScore, playedScore, color = WHITE) {
   return color === WHITE ? bestScore - playedScore : playedScore - bestScore;
 }
 
 /**
- * The single source of truth for grade thresholds — used by live coaching
- * (classifyMove), the habit tracker, and the post-game review, so a move can
- * never be called a "Mistake" in one panel and an "Inaccuracy" in another.
+ * How many points of winning chance a move gave up, 0..100.
+ *
+ * This is what a grade should measure, because a pawn is not worth the same
+ * in every position. Going from +12 to +9 costs three pawns and changes
+ * nothing — the game is still won — while going from level to −1.5 costs a
+ * pawn and a half and a fifth of your chances. Raw centipawns called the
+ * first a Mistake and the second an Inaccuracy; this gets both right.
  */
-export function verdictForLoss(loss) {
-  if (loss <= 20) return { verdict: "Excellent", tone: "good", bucket: "best", loss };
-  if (loss <= 60) return { verdict: "Good move", tone: "good", bucket: "good", loss };
-  if (loss <= 150) return { verdict: "Inaccuracy", tone: "warn", bucket: "inaccuracy", loss };
-  if (loss <= 400) return { verdict: "Mistake", tone: "bad", bucket: "mistake", loss };
-  return { verdict: "Blunder", tone: "bad", bucket: "blunder", loss };
+export function winLoss(bestScore, playedScore, color = WHITE) {
+  return winChance(bestScore, color) - winChance(playedScore, color);
+}
+
+/** Everything a grade needs, computed once: both scales and who moved. */
+export function moveGrade(bestScore, playedScore, color = WHITE) {
+  return {
+    loss: lossFor(bestScore, playedScore, color),
+    wpLoss: winLoss(bestScore, playedScore, color),
+  };
+}
+
+/**
+ * A centipawn loss with no position attached is read as if the game were
+ * level — the case the old thresholds were designed around. Only callers with
+ * nothing better use it; anything that knows the scores passes them.
+ */
+const levelWinLoss = (cpLoss) => 50 - winChance(-cpLoss, WHITE);
+
+/**
+ * The single source of truth for grade thresholds — used by live coaching,
+ * the habit tracker, the review, the walkthrough and the game card, so a
+ * move can never be called a "Mistake" in one panel and an "Inaccuracy" in
+ * another.
+ *
+ * Takes a grade record ({ wpLoss } from moveGrade, or the review's grades,
+ * which carry it) or, for callers with no scores, a bare centipawn loss.
+ * Thresholds are chess.com's, in points of winning chance: 2 / 5 / 10 / 20.
+ */
+export function verdictForLoss(arg) {
+  const loss = typeof arg === "number" ? arg : arg?.loss;
+  const wpLoss =
+    typeof arg === "number"
+      ? levelWinLoss(arg)
+      : arg?.wpLoss ?? levelWinLoss(arg?.loss ?? 0);
+  const out = (verdict, tone, bucket) => ({ verdict, tone, bucket, loss, wpLoss });
+  if (wpLoss <= 2) return out("Excellent", "good", "best");
+  if (wpLoss <= 5) return out("Good move", "good", "good");
+  if (wpLoss <= 10) return out("Inaccuracy", "warn", "inaccuracy");
+  if (wpLoss <= 20) return out("Mistake", "bad", "mistake");
+  return out("Blunder", "bad", "blunder");
+}
+
+/** Grade the player's move against the engine's best in the same position. */
+export function classifyMove(bestScore, playedScore, color = WHITE) {
+  return verdictForLoss(moveGrade(bestScore, playedScore, color));
+}
+
+/**
+ * Was the best move also the *only* good one? True when the second-best move
+ * would itself have been a Mistake — the moves worth celebrating, because
+ * finding them took more than avoiding errors.
+ */
+export function isOnlyMove(bestScore, secondScore, color = WHITE) {
+  if (secondScore == null || !Number.isFinite(secondScore)) return false;
+  return winLoss(bestScore, secondScore, color) > 10;
+}
+
+/**
+ * Accuracy, 0..100, from the winning chance each move gave up — lichess's
+ * published per-move formula, averaged. One definition for the review, the
+ * blitz pressure report and the game card.
+ */
+export function accuracyOf(grades) {
+  if (!grades.length) return null;
+  const perMove = grades.map((g) => {
+    const w = Math.max(0, verdictForLoss(g).wpLoss);
+    return Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * w) - 3.1669));
+  });
+  return Math.round(perMove.reduce((a, b) => a + b, 0) / perMove.length);
 }
 
 const pieceLabel = (piece) => PIECE_NAMES[piece[1]];
@@ -213,10 +346,13 @@ export function threatReport(board, color = WHITE) {
     for (const a of attackers(board, h.r, h.c, enemy)) {
       arrows.push({ from: [a.r, a.c], to: [h.r, h.c], color: "red" });
     }
+    const where = `Your ${pieceLabel(h.piece)} on ${squareName(h.r, h.c)}`;
     warnings.push(
       h.reason === "undefended"
-        ? `Your ${pieceLabel(h.piece)} on ${squareName(h.r, h.c)} is attacked and nothing defends it.`
-        : `Your ${pieceLabel(h.piece)} on ${squareName(h.r, h.c)} is attacked by something cheaper — move it or lose material.`
+        ? `${where} is attacked and nothing defends it.`
+        : h.reason === "cheaper-attacker"
+          ? `${where} is attacked by something cheaper — move it or lose material.`
+          : `${where} is attacked more times than it is defended — it would be lost in the exchanges.`
     );
   }
 
@@ -247,4 +383,87 @@ export function threatReport(board, color = WHITE) {
   }
 
   return { warnings, squares, arrows };
+}
+
+/* ------------------------------------------------------------------ */
+/* Explaining lines                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a move *does*, in plain words, in the position it is played in.
+ * `perspective` is the player being spoken to, so the same capture reads
+ * "wins the knight on e5" when it is theirs and "takes your knight on e5"
+ * when it is the opponent's.
+ */
+export function describeMove(board, move, perspective = move.piece[0]) {
+  if (!move) return "";
+  const mine = move.piece[0] === perspective;
+  if (move.castle) return mine ? "castles the king into safety" : "castles";
+  const after = applyMove(board, move);
+  const target = move.captured
+    ? `${mine ? "the" : "your"} ${PIECE_NAMES[move.captured[1]]} on ${squareName(move.toR, move.toC)}`
+    : null;
+  if (inCheck(after, opposite(move.piece[0]))) {
+    return target ? `takes ${target} with check` : "gives check, which forces the reply";
+  }
+  if (target) return mine ? `wins ${target}` : `takes ${target}`;
+  if (move.promotion) return `promotes to a ${PIECE_NAMES[move.promotion[1]]}`;
+  const home = move.piece[0] === WHITE ? 7 : 0;
+  if (mine && move.fromR === home && (move.piece[1] === "n" || move.piece[1] === "b")) {
+    return "brings a new piece into the game";
+  }
+  return `moves the ${PIECE_NAMES[move.piece[1]]} to ${squareName(move.toR, move.toC)}`;
+}
+
+const valueOf = (piece) => PIECE_VALUES[piece[1]];
+const pieceList = (pieces) => {
+  const names = pieces
+    .sort((a, b) => valueOf(b) - valueOf(a))
+    .map((p) => `a ${PIECE_NAMES[p[1]]}`);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+};
+
+/**
+ * Narrate a line the engine expects, for `player`, starting from `board`
+ * with `line[0]` to move. Every statement is computed from the moves
+ * themselves — notation by replaying them, the threat from threatReport, the
+ * material from the captures — so the coach cannot describe a line it did
+ * not actually see.
+ *
+ *   {
+ *     moves:  ["Qd4", "Nf3", "Qxb2"],      // short algebraic, in order
+ *     first:  "takes your knight on e5",  // what the first move does
+ *     threat: "Fork! The queen on d4 …",   // what is wrong for `player` after it, if anything
+ *     result: "you lose a knight and win a pawn",  // only if material changed
+ *     arrows: [{ from, to, color: "orange", label: 1 }, …],
+ *   }
+ *
+ * `extraCaptures` lets the caller count a capture made just before the line
+ * (the player's own move, when explaining what went wrong with it).
+ */
+export function explainLine(board, line, player, { maxPlies = 4, extraCaptures = [] } = {}) {
+  const shown = (line || []).slice(0, maxPlies);
+  const moves = [];
+  const arrows = [];
+  const lost = [];
+  const won = [...extraCaptures];
+  let b = board;
+  let first = "";
+  let threat = null;
+  shown.forEach((move, i) => {
+    moves.push(moveToString(move, b));
+    if (i === 0) first = describeMove(b, move, player);
+    if (move.captured) (move.piece[0] === player ? won : lost).push(move.captured);
+    arrows.push({ from: [move.fromR, move.fromC], to: [move.toR, move.toC], color: "orange", label: i + 1 });
+    b = applyMove(b, move);
+    if (i === 0) threat = threatReport(b, player).warnings[0] || null;
+  });
+  let result = null;
+  if (lost.length || won.length) {
+    const parts = [];
+    if (lost.length) parts.push(`you lose ${pieceList(lost)}`);
+    if (won.length) parts.push(`${lost.length ? "" : "you "}win ${pieceList(won)}`);
+    result = parts.join(" and ");
+  }
+  return { moves, first, threat, result, arrows };
 }

@@ -1094,6 +1094,7 @@ button {
    move can never look like a blunder in one place and a mistake in the other.
    They match the .rc-* tones already used by the review counts. */
 :root {
+  --grade-only: #4fb3e8;
   --grade-best: #3ecf74;
   --grade-good: #8fd6a8;
   --grade-inaccuracy: #f2c14e;
@@ -1163,6 +1164,7 @@ button {
   font-weight: 700;
 }
 
+.move-only .move-mark { color: var(--grade-only); }
 .move-best .move-mark { color: var(--grade-best); }
 .move-good .move-mark { color: var(--grade-good); }
 .move-inaccuracy .move-mark { color: var(--grade-inaccuracy); }
@@ -1192,6 +1194,7 @@ button {
   pointer-events: none;
 }
 
+.grade-only { background: var(--grade-only); }
 .grade-best { background: var(--grade-best); }
 .grade-good { background: var(--grade-good); }
 .grade-inaccuracy { background: var(--grade-inaccuracy); }

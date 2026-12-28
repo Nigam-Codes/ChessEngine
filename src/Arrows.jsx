@@ -11,12 +11,17 @@ import React, { useId } from "react";
  *   green — a resource for you (hints, escape squares)
  *   blue  — an explanation (the engine's last move, lesson annotations)
  *   yellow — secondary emphasis in lesson diagrams
+ *   orange — what the engine expects to happen next (a numbered line)
+ *
+ * An arrow with a `label` gets a small numbered disc at its tail, so a line
+ * of several moves reads in order: 1, 2, 3.
  */
 const COLORS = {
   red: "#ff6b6b",
   green: "#3ecf74",
   blue: "#6ea8fe",
   yellow: "#f2c14e",
+  orange: "#ff9f5a",
 };
 
 export default function ArrowLayer({ arrows }) {
@@ -53,9 +58,8 @@ export default function ArrowLayer({ arrows }) {
         const dy = y2 - y1;
         const len = Math.hypot(dx, dy) || 1;
         const t = Math.max(0, (len - 2.4) / len);
-        return (
+        const line = (
           <line
-            key={i}
             x1={x1}
             y1={y1}
             x2={x1 + dx * t}
@@ -66,6 +70,20 @@ export default function ArrowLayer({ arrows }) {
             opacity="0.85"
             markerEnd={`url(#ah-${uid}-${color})`}
           />
+        );
+        if (a.label == null) return <React.Fragment key={i}>{line}</React.Fragment>;
+        // The number sits a little way along the shaft, so it never covers the
+        // piece that is moving or the square it lands on.
+        const lx = x1 + dx * Math.min(0.32, 3.2 / len);
+        const ly = y1 + dy * Math.min(0.32, 3.2 / len);
+        return (
+          <g key={i} className="arrow-numbered">
+            {line}
+            <circle cx={lx} cy={ly} r="2.1" fill={COLORS[color]} />
+            <text x={lx} y={ly + 0.95} textAnchor="middle" fontSize="2.7" fontWeight="700" fill="#14161c">
+              {a.label}
+            </text>
+          </g>
         );
       })}
     </svg>

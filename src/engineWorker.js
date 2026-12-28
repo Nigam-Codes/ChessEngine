@@ -10,11 +10,13 @@
  *   { type: "hint", board, color, depth }
  *
  * Messages out:
- *   { type: "move", reply, coach? }   coach: { played, best, bestScore, playedScore }
+ *   { type: "move", reply, coach? }
+ *     coach: { played, best, bestScore, playedScore, secondScore,
+ *              playedLine, bestLine, board }
  *   { type: "hint", result }
  */
-import { bestMove, moveToString } from "./engine.js";
-import { lossFor } from "./coach.js";
+import { bestMove, bestMoveWithin, moveToString } from "./engine.js";
+import { moveGrade, isOnlyMove } from "./coach.js";
 import { generatePosition } from "./positions.js";
 
 const sameMove = (a, b) =>
@@ -24,14 +26,27 @@ const sameMove = (a, b) =>
  * Score one played move against the best move in the same position.
  * Shared by live coaching and the batch review so both grade identically.
  */
-function gradePly(board, color, played, depth, ctx) {
-  const analysis = bestMove(board, color, depth, ctx);
+function gradePly(board, color, played, depth, ctx, budgetMs = 0) {
+  // The post-game review is not in a hurry, so it may search deeper where
+  // that is cheap; live grading keeps to a fixed depth and stays quick.
+  const analysis = budgetMs
+    ? bestMoveWithin(board, color, ctx, { minDepth: depth, maxDepth: 6, budgetMs })
+    : bestMove(board, color, depth, ctx);
   const match = analysis.allMoves.find((m) => sameMove(m.move, played));
+  const second = analysis.allMoves[1];
   return {
     played,
     best: analysis.move,
     bestScore: analysis.score,
     playedScore: match ? match.score : null,
+    // How good the next-best move was: if it would itself have been a
+    // mistake, finding the best one deserves to be called an only move.
+    secondScore: second ? second.score : null,
+    // What the engine expects after each move: after yours, what goes wrong;
+    // after its own choice, why that one was better.
+    playedLine: match ? match.pv : [],
+    bestLine: analysis.allMoves[0] ? analysis.allMoves[0].pv : [],
+    depth: analysis.depth,
     // The position both moves were played from, so the caller can name them
     // in short algebraic without having to remember which board that was.
     board,
@@ -62,12 +77,14 @@ self.onmessage = (event) => {
   if (msg.type === "review") {
     const grades = [];
     msg.plies.forEach((ply, i) => {
-      const g = gradePly(ply.board, ply.color, ply.played, msg.depth, ply.ctx);
+      const g = gradePly(ply.board, ply.color, ply.played, msg.depth, ply.ctx, msg.budgetMs ?? 300);
       if (g.playedScore != null && g.best) {
+        const isBest = sameMove(g.best, ply.played);
         grades.push({
           ply: i,
           color: ply.color,
-          loss: lossFor(g.bestScore, g.playedScore, ply.color),
+          // Both scales: wpLoss decides the grade, loss describes it.
+          ...moveGrade(g.bestScore, g.playedScore, ply.color),
           playedStr: moveToString(ply.played, ply.board),
           bestStr: moveToString(g.best, ply.board),
           // The move itself, not just its name: the guided walkthrough needs
@@ -75,6 +92,10 @@ self.onmessage = (event) => {
           best: g.best,
           playedScore: g.playedScore,
           bestScore: g.bestScore,
+          only: isBest && isOnlyMove(g.bestScore, g.secondScore, ply.color),
+          playedLine: g.playedLine,
+          bestLine: g.bestLine,
+          depth: g.depth,
         });
       }
       self.postMessage({ type: "review-progress", done: i + 1, total: msg.plies.length });

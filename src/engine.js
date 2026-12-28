@@ -610,7 +610,7 @@ export function orderMoves(moves) {
  * the current evaluation — capturing is never mandatory in chess, so a
  * bad capture shouldn't drag the score down.
  */
-export function quiescence(board, alpha, beta, color, stats, ctx = EMPTY_CONTEXT) {
+export function quiescence(board, alpha, beta, color, stats, ctx = EMPTY_CONTEXT, pv = null) {
   stats.nodes++;
 
   const standPat = evaluate(board);
@@ -634,10 +634,19 @@ export function quiescence(board, alpha, beta, color, stats, ctx = EMPTY_CONTEXT
   const captures = orderMoves(legalCaptures);
   for (let i = 0; i < captures.length; i++) {
     const move = captures[i];
+    const line = pv ? [] : null;
     makeMove(board, move);
-    const score = quiescence(board, alpha, beta, opposite(color), stats, nextContext(ctx, move));
+    const score = quiescence(board, alpha, beta, opposite(color), stats, nextContext(ctx, move), line);
     unmakeMove(board, move);
 
+    // A capture that improves on standing pat becomes the line's next move —
+    // which is how "and then the knight is lost" makes it into the coach's
+    // explanation instead of ending at the search horizon.
+    const improves = color === WHITE ? score > alpha : score < beta;
+    if (improves && pv) {
+      pv.length = 0;
+      pv.push(move, ...line);
+    }
     if (color === WHITE) {
       if (score > alpha) alpha = score;
     } else {
@@ -666,8 +675,8 @@ export function quiescence(board, alpha, beta, color, stats, ctx = EMPTY_CONTEXT
  * `stats` accumulates { nodes, pruned } across the whole search.
  * Returns the score of the position, from White's perspective.
  */
-export function search(board, depth, alpha, beta, color, stats, ctx = EMPTY_CONTEXT) {
-  if (depth === 0) return quiescence(board, alpha, beta, color, stats, ctx);
+export function search(board, depth, alpha, beta, color, stats, ctx = EMPTY_CONTEXT, pv = null) {
+  if (depth === 0) return quiescence(board, alpha, beta, color, stats, ctx, pv);
   stats.nodes++;
 
   const moves = orderMoves(legalMoves(board, color, ctx));
@@ -683,10 +692,17 @@ export function search(board, depth, alpha, beta, color, stats, ctx = EMPTY_CONT
   if (color === WHITE) {
     let best = -Infinity;
     for (let i = 0; i < moves.length; i++) {
+      const line = pv ? [] : null;
       makeMove(board, moves[i]);
-      const score = search(board, depth - 1, alpha, beta, BLACK, stats, nextContext(ctx, moves[i]));
+      const score = search(board, depth - 1, alpha, beta, BLACK, stats, nextContext(ctx, moves[i]), line);
       unmakeMove(board, moves[i]);
-      if (score > best) best = score;
+      if (score > best) {
+        best = score;
+        if (pv) {
+          pv.length = 0;
+          pv.push(moves[i], ...line);
+        }
+      }
       if (score > alpha) alpha = score;
       if (alpha >= beta) {
         stats.pruned += moves.length - i - 1; // siblings we never had to look at
@@ -697,10 +713,17 @@ export function search(board, depth, alpha, beta, color, stats, ctx = EMPTY_CONT
   } else {
     let best = Infinity;
     for (let i = 0; i < moves.length; i++) {
+      const line = pv ? [] : null;
       makeMove(board, moves[i]);
-      const score = search(board, depth - 1, alpha, beta, WHITE, stats, nextContext(ctx, moves[i]));
+      const score = search(board, depth - 1, alpha, beta, WHITE, stats, nextContext(ctx, moves[i]), line);
       unmakeMove(board, moves[i]);
-      if (score < best) best = score;
+      if (score < best) {
+        best = score;
+        if (pv) {
+          pv.length = 0;
+          pv.push(moves[i], ...line);
+        }
+      }
       if (score < beta) beta = score;
       if (alpha >= beta) {
         stats.pruned += moves.length - i - 1;
@@ -730,7 +753,9 @@ export function search(board, depth, alpha, beta, color, stats, ctx = EMPTY_CONT
  *     score,       // its score in centipawns, from White's perspective
  *     stats,       // { nodes, pruned } for the whole search
  *     depth,       // the depth that was searched
- *     candidates,  // ranked [{ move, score }], best first (top 5)
+ *     candidates,  // ranked [{ move, score, pv }], best first (top 5) —
+ *                  // pv is the line the engine expects after that move
+ *     line,        // the full expected line: the chosen move, then its pv
  *     allMoves,    // the full ranked list (used by teacher mode to grade
  *                  // whatever move the player actually chose)
  *   }
@@ -741,10 +766,13 @@ export function bestMove(board, color, depth, ctx = EMPTY_CONTEXT) {
 
   const scored = [];
   for (const move of moves) {
+    // The line the engine expects *after* this move — for the move it plays,
+    // its plan; for the move you played, what it thinks goes wrong next.
+    const line = [];
     makeMove(board, move);
-    const score = search(board, depth - 1, -Infinity, Infinity, opposite(color), stats, nextContext(ctx, move));
+    const score = search(board, depth - 1, -Infinity, Infinity, opposite(color), stats, nextContext(ctx, move), line);
     unmakeMove(board, move);
-    scored.push({ move, score });
+    scored.push({ move, score, pv: line });
   }
 
   // Best first: highest score for White, lowest for Black.
@@ -753,6 +781,7 @@ export function bestMove(board, color, depth, ctx = EMPTY_CONTEXT) {
   return {
     move: scored.length ? scored[0].move : null,
     score: scored.length ? scored[0].score : 0,
+    line: scored.length ? [scored[0].move, ...scored[0].pv] : [],
     stats,
     depth,
     candidates: scored.slice(0, 5),
@@ -842,4 +871,36 @@ function canReach(board, r, c, tr, tc) {
     }
   }
   return false;
+}
+
+/**
+ * Search as deep as a time budget allows: depth `minDepth` always, then one
+ * ply deeper at a time while the next search is predicted to fit.
+ *
+ * Each extra ply costs several times the last, so the prediction multiplies
+ * the last search's time by the growth just observed (at least ×3). That
+ * spends the budget where it is cheap — an endgame with few pieces gets
+ * searched much deeper than a crowded middlegame in the same time — which is
+ * where a shallow search's horizon misleads the post-game review most.
+ */
+export function bestMoveWithin(board, color, ctx = EMPTY_CONTEXT, { minDepth = 3, maxDepth = 6, budgetMs = 300 } = {}) {
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const start = now();
+  let result = null;
+  let lastTime = null;
+  let growth = 6;
+  for (let depth = minDepth; depth <= maxDepth; depth++) {
+    if (result) {
+      const spent = now() - start;
+      if (spent + lastTime * growth > budgetMs) break;
+    }
+    const t0 = now();
+    const next = bestMove(board, color, depth, ctx);
+    const t = Math.max(0.5, now() - t0);
+    if (lastTime != null) growth = Math.max(3, t / lastTime);
+    lastTime = t;
+    result = next;
+    if (!next.move) break; // game over: nothing deeper to find
+  }
+  return result;
 }

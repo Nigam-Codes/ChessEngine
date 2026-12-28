@@ -13,37 +13,14 @@
  * moves that were fine.
  */
 
-import { applyMove, inCheck, opposite, squareName, WHITE } from "./engine.js";
-import { threatReport, verdictForLoss, PIECE_NAMES } from "./coach.js";
+import { applyMove, WHITE } from "./engine.js";
+import { threatReport, verdictForLoss, describeMove } from "./coach.js";
 
 /** Buckets worth stopping on. "good" and "best" moves teach nothing here. */
 const WORTH_STOPPING = new Set(["inaccuracy", "mistake", "blunder"]);
 
 const pawns = (cp) => (Math.abs(cp) / 100).toFixed(1);
 
-/**
- * Describe what a move *does*, in the position it is played in. Used for the
- * move that was better, so the advice is concrete rather than "play Nc3".
- */
-function describeMove(board, move, mover) {
-  if (!move) return null;
-  if (move.castle) return "castles the king into safety";
-  const after = applyMove(board, move);
-  if (inCheck(after, opposite(mover))) {
-    return move.captured
-      ? `takes the ${PIECE_NAMES[move.captured[1]]} on ${squareName(move.toR, move.toC)} with check`
-      : "gives check, which forces the reply";
-  }
-  if (move.captured) {
-    return `wins the ${PIECE_NAMES[move.captured[1]]} on ${squareName(move.toR, move.toC)}`;
-  }
-  if (move.promotion) return "promotes the pawn";
-  const home = mover === WHITE ? 7 : 0;
-  if (move.fromR === home && (move.piece[1] === "n" || move.piece[1] === "b")) {
-    return "brings a new piece into the game";
-  }
-  return `moves the ${PIECE_NAMES[move.piece[1]]} to ${squareName(move.toR, move.toC)}`;
-}
 
 /**
  * Build the steps.
@@ -63,8 +40,10 @@ export function buildWalkthrough({
 
   const mine = color ? grades.filter((g) => g.color === color) : grades;
   const notable = mine
-    .filter((g) => WORTH_STOPPING.has(verdictForLoss(g.loss).bucket))
-    .sort((a, b) => b.loss - a.loss)
+    .map((g) => ({ ...g, ...verdictForLoss(g) }))
+    .filter((g) => WORTH_STOPPING.has(g.bucket))
+    // The worst by winning chance lost — what each move actually cost.
+    .sort((a, b) => b.wpLoss - a.wpLoss)
     .slice(0, max)
     // Back into game order: a walkthrough that jumps about is not a story.
     .sort((a, b) => a.ply - b.ply);
@@ -74,7 +53,7 @@ export function buildWalkthrough({
 
 function step(grade, plyLog, evalHistory) {
   const ply = plyLog[grade.ply];
-  const { verdict, bucket } = verdictForLoss(grade.loss);
+  const { verdict, bucket } = verdictForLoss(grade);
   const moveNumber = Math.floor(grade.ply / 2) + 1;
   const mover = grade.color;
 

@@ -114,9 +114,13 @@ test("developing a minor piece off the back rank is a good habit", () => {
   assert.deepEqual(events, ["developed-minor"]);
 });
 
-test("grading maps to habit events at the right thresholds", () => {
+test("grading maps to habit events at the same thresholds as every panel", () => {
+  // Grade records carry the winning chance lost, which decides it.
+  assert.deepEqual(gradingEvents({ wpLoss: 0 }), ["top-move"]);
+  assert.deepEqual(gradingEvents({ wpLoss: 7 }), [], "an inaccuracy is neither");
+  assert.deepEqual(gradingEvents({ wpLoss: 15 }), ["big-mistake"]);
+  // A bare centipawn loss is read as if from a level position.
   assert.deepEqual(gradingEvents(0), ["top-move"]);
-  assert.deepEqual(gradingEvents(100), []);
   assert.deepEqual(gradingEvents(500), ["big-mistake"]);
   assert.deepEqual(gradingEvents(null), []);
 });

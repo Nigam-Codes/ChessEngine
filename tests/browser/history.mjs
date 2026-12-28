@@ -99,7 +99,7 @@ main(async () => {
   await page.waitForFunction(() => document.querySelectorAll(".move-mark").length > 0, null, {
     timeout: 120000,
   });
-  const allowed = ["★", "✓", "?!", "?", "??"];
+  const allowed = ["!", "★", "✓", "?!", "?", "??"];
   const marks = await page.$$eval(".move-mark", (els) => els.map((e) => e.innerText.trim()));
   for (const m of marks) {
     if (!allowed.includes(m)) throw new Error(`unexpected grade mark ${JSON.stringify(m)}`);
@@ -118,7 +118,7 @@ main(async () => {
   console.log(`PASS: the board badge sits on the destination square (f3 "${badge.text}")`);
 
   // Named alternatives, not \w+ — the class list also contains "grade-badge".
-  const bucket = badge.cls.match(/grade-(best|good|inaccuracy|mistake|blunder)/)[1];
+  const bucket = badge.cls.match(/grade-(only|best|good|inaccuracy|mistake|blunder)/)[1];
   const cellClass = await page.$eval('.move-list button:has-text("Nf3")', (el) => el.className);
   if (!cellClass.includes("move-" + bucket)) {
     throw new Error(`the board says ${bucket}, the move list says ${cellClass}`);

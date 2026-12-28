@@ -13,7 +13,7 @@
  */
 
 import { applyMove } from "./engine.js";
-import { verdictForLoss } from "./coach.js";
+import { verdictForLoss, accuracyOf } from "./coach.js";
 import { HABITS, analyzeMove } from "./habits.js";
 
 const EMPTY_COUNTS = { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
@@ -22,24 +22,22 @@ const EMPTY_COUNTS = { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 }
  * Headline numbers for one colour: how many moves of each quality, the average
  * centipawn loss, and an accuracy percentage.
  *
- * Accuracy is a readable restatement of average loss, not a new measurement:
- * a perfect game is 100%, and every ~6 centipawns of average loss costs a
- * point. Pass color = null to summarize every grade (the vs-engine case,
- * where only one side is ever graded).
+ * Accuracy comes from the winning chance each move gave up (see accuracyOf
+ * in coach.js), so a three-pawn slip in a long-won position barely dents it
+ * and a one-pawn slip in a level one does. Pass color = null to summarize
+ * every grade (the vs-engine case, where only one side is ever graded).
  */
 export function summarize(grades, color = null) {
   const mine = color ? grades.filter((g) => g.color === color) : grades;
   const counts = { ...EMPTY_COUNTS };
   let totalLoss = 0;
   for (const g of mine) {
-    counts[verdictForLoss(g.loss).bucket]++;
+    counts[verdictForLoss(g).bucket]++;
     totalLoss += Math.max(0, g.loss); // a "better than best" score is noise, not credit
   }
   const graded = mine.length;
   const avgLoss = graded ? totalLoss / graded : null;
-  const accuracy =
-    avgLoss == null ? null : Math.max(0, Math.min(100, Math.round(100 - avgLoss / 6)));
-  return { counts, avgLoss, accuracy, graded };
+  return { counts, avgLoss, accuracy: accuracyOf(mine), graded };
 }
 
 /**
@@ -49,10 +47,11 @@ export function summarize(grades, color = null) {
  */
 export function topMistakes(grades, color = null, n = 3) {
   return (color ? grades.filter((g) => g.color === color) : grades)
-    .filter((g) => g.loss > 60)
-    .sort((a, b) => b.loss - a.loss)
-    .slice(0, n)
-    .map((g) => ({ ...g, ...verdictForLoss(g.loss), moveNumber: Math.floor(g.ply / 2) + 1 }));
+    .map((g) => ({ ...g, ...verdictForLoss(g), moveNumber: Math.floor(g.ply / 2) + 1 }))
+    .filter((g) => g.bucket === "inaccuracy" || g.bucket === "mistake" || g.bucket === "blunder")
+    // Worst by winning chance lost — what the move actually cost the game.
+    .sort((a, b) => b.wpLoss - a.wpLoss)
+    .slice(0, n);
 }
 
 /**

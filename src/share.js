@@ -12,27 +12,16 @@
  * one feature.
  */
 
-import { verdictForLoss } from "./coach.js";
+import { verdictForLoss, winProbability } from "./coach.js";
 import { criticalMoments, summarize } from "./review.js";
 import { moveToString } from "./engine.js";
 
 export const CARD_WIDTH = 1200;
 export const CARD_HEIGHT = 630; // the standard social preview ratio
 
-/**
- * Centipawns to a win probability in 0..1, the standard logistic used for
- * every eval bar you have ever seen.
- *
- * Centipawns are the wrong axis for a picture: a graph that runs to plus
- * thirty-eight pawns is unreadable, and the difference between +8 and +12 is
- * meaningless to a player because both are simply winning. The logistic
- * squashes decisive positions into a flat band near 0 and 1 and spends its
- * resolution where games are actually decided.
- */
-export function winProbability(cp) {
-  if (!Number.isFinite(cp)) return 0.5;
-  return 1 / (1 + Math.pow(10, -cp / 400));
-}
+// Defined in coach.js, where grading is built on it; re-exported because the
+// card's curve uses it and so do its tests.
+export { winProbability };
 
 const PALETTE = {
   bg: "#14161c",
@@ -83,21 +72,22 @@ function accuracyFor(grades, playerColor, vsHuman) {
 /**
  * The move the game turned on.
  *
- * With a review, that is the biggest centipawn loss — the move whose
- * alternative was most clearly better. Without one, fall back to the largest
+ * With a review, that is the move that gave up the most winning chance — the
+ * move whose alternative was most clearly better. Without one, fall back to the largest
  * swing in the evaluation, which `criticalMoments` already finds and which
  * needs no search at all.
  */
 function decisiveMove(evalHistory, plyLog, grades) {
   if (grades && grades.length) {
-    const worst = grades.reduce((a, b) => (b.loss > a.loss ? b : a));
-    if (worst.loss > 60) {
+    const graded = grades.map((g) => ({ ...g, ...verdictForLoss(g) }));
+    const worst = graded.reduce((a, b) => (b.wpLoss > a.wpLoss ? b : a));
+    if (worst.bucket === "inaccuracy" || worst.bucket === "mistake" || worst.bucket === "blunder") {
       return {
         move: worst.playedStr,
         better: worst.bestStr,
         moveNumber: Math.floor(worst.ply / 2) + 1,
         color: worst.color,
-        verdict: verdictForLoss(worst.loss).verdict,
+        verdict: worst.verdict,
         loss: worst.loss,
       };
     }
@@ -125,8 +115,8 @@ function adviceFrom(grades, plyLog, playerColor, vsHuman) {
   }
   const mine = vsHuman ? grades : grades.filter((g) => g.color === playerColor);
   if (mine.length === 0) return "Not enough graded moves to judge.";
-  const blunders = mine.filter((g) => verdictForLoss(g.loss).bucket === "blunder").length;
-  const mistakes = mine.filter((g) => verdictForLoss(g.loss).bucket === "mistake").length;
+  const blunders = mine.filter((g) => verdictForLoss(g).bucket === "blunder").length;
+  const mistakes = mine.filter((g) => verdictForLoss(g).bucket === "mistake").length;
   if (blunders > 0) {
     return `${blunders} blunder${blunders > 1 ? "s" : ""} — before releasing a piece, ask what can be taken.`;
   }

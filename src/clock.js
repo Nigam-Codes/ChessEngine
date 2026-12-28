@@ -11,6 +11,7 @@
  */
 
 import { WHITE, BLACK, opposite } from "./engine.js";
+import { accuracyOf } from "./coach.js";
 
 /** The presets offered in Blitz mode. `base` and `inc` are in seconds. */
 export const TIME_CONTROLS = [
@@ -120,11 +121,9 @@ export const PRESSURE_THRESHOLD_MS = 30000;
 export function pressureSplit(entries, thresholdMs = PRESSURE_THRESHOLD_MS) {
   const calm = entries.filter((e) => e.msLeft != null && e.msLeft >= thresholdMs);
   const rushed = entries.filter((e) => e.msLeft != null && e.msLeft < thresholdMs);
-  const avg = (list) =>
-    list.length ? list.reduce((sum, e) => sum + Math.max(0, e.loss), 0) / list.length : null;
-  const accuracy = (a) => (a == null ? null : Math.max(0, Math.min(100, Math.round(100 - a / 6))));
+  // The same accuracy as the review, so the two numbers can be compared.
   return {
-    calm: { moves: calm.length, accuracy: accuracy(avg(calm)) },
-    rushed: { moves: rushed.length, accuracy: accuracy(avg(rushed)) },
+    calm: { moves: calm.length, accuracy: accuracyOf(calm) },
+    rushed: { moves: rushed.length, accuracy: accuracyOf(rushed) },
   };
 }

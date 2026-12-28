@@ -8,6 +8,11 @@ import {
   findForks,
   findPins,
   classifyMove,
+  winChance,
+  winLoss,
+  accuracyOf,
+  verdictForLoss,
+  isOnlyMove,
   threatReport,
 } from "../src/coach.js";
 
@@ -60,12 +65,42 @@ test("pin: knight in front of its king on a bishop's diagonal is pinned", () => 
   assert.equal(pins[0].by.piece, "bb");
 });
 
-test("classifyMove grades by centipawn loss", () => {
-  assert.equal(classifyMove(50, 50).verdict, "Excellent");
-  assert.equal(classifyMove(50, 10).verdict, "Good move");
-  assert.equal(classifyMove(50, -50).verdict, "Inaccuracy");
-  assert.equal(classifyMove(50, -250).verdict, "Mistake");
-  assert.equal(classifyMove(50, -500).verdict, "Blunder");
+test("classifyMove grades by winning chance lost, not raw centipawns", () => {
+  // Near a level position the scale behaves the way you would expect.
+  assert.equal(classifyMove(0, 0).verdict, "Excellent");
+  assert.equal(classifyMove(0, -25).verdict, "Good move");
+  assert.equal(classifyMove(0, -50).verdict, "Inaccuracy");
+  assert.equal(classifyMove(0, -100).verdict, "Mistake");
+  assert.equal(classifyMove(0, -300).verdict, "Blunder");
+
+  // The point of the change: the same centipawns mean different things.
+  // Three pawns thrown away in a long-won game change almost nothing…
+  assert.equal(classifyMove(1200, 900).verdict, "Excellent");
+  // …while barely more than a pawn from a level position is a real mistake.
+  assert.equal(classifyMove(0, -120).verdict, "Mistake");
+
+  // Black's chances are the mirror image.
+  assert.equal(classifyMove(0, 300, BLACK).verdict, "Blunder");
+  assert.equal(classifyMove(-1200, -900, BLACK).verdict, "Excellent");
+});
+
+test("winning chances, accuracy and only moves", () => {
+  assert.equal(winChance(0), 50);
+  assert.ok(Math.abs(winChance(300, WHITE) + winChance(300, BLACK) - 100) < 1e-9);
+  assert.ok(winLoss(0, -150) > 20 - 0.5 && winLoss(0, -150) < 21, "a pawn and a half from level ≈ 20%");
+  assert.ok(winLoss(1200, 900) < 1, "three pawns from +12 ≈ nothing");
+
+  assert.equal(accuracyOf([{ wpLoss: 0 }, { wpLoss: 0 }]), 100);
+  assert.equal(accuracyOf([]), null);
+  assert.ok(accuracyOf([{ wpLoss: 2 }]) > accuracyOf([{ wpLoss: 20 }]));
+  // A bare centipawn loss is read as if from a level position.
+  assert.equal(verdictForLoss(0).bucket, "best");
+  assert.equal(verdictForLoss(500).bucket, "blunder");
+
+  // Only move: the best was the only good one when second-best was a mistake.
+  assert.equal(isOnlyMove(50, -200), true);
+  assert.equal(isOnlyMove(50, 40), false, "two good moves — neither is the only one");
+  assert.equal(isOnlyMove(50, null), false, "a single legal move is forced, not found");
 });
 
 test("threatReport bundles warnings with squares to highlight", () => {

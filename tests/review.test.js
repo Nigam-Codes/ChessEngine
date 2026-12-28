@@ -14,8 +14,10 @@ function test(name, fn) {
   console.log(`  ✓ ${name}`);
 }
 
-const grade = (ply, color, loss) => ({
-  ply, color, loss,
+// `wpLoss` (winning chance lost) decides a grade; when a test only cares
+// about ordering it can pass a centipawn loss and let it be read as level.
+const grade = (ply, color, loss, wpLoss) => ({
+  ply, color, loss, ...(wpLoss == null ? {} : { wpLoss }),
   playedStr: "Xx1", bestStr: "Yy2", playedScore: 0, bestScore: loss,
 });
 
@@ -38,16 +40,17 @@ function mv(board, from, to) {
 }
 
 test("summarize buckets moves at the documented thresholds", () => {
+  // Thresholds are in points of winning chance: 2 / 5 / 10 / 20.
   const grades = [
-    grade(0, WHITE, 0),    // best
-    grade(2, WHITE, 20),   // best (boundary)
-    grade(4, WHITE, 21),   // good
-    grade(6, WHITE, 60),   // good (boundary)
-    grade(8, WHITE, 61),   // inaccuracy
-    grade(10, WHITE, 150), // inaccuracy (boundary)
-    grade(12, WHITE, 151), // mistake
-    grade(14, WHITE, 400), // mistake (boundary)
-    grade(16, WHITE, 401), // blunder
+    grade(0, WHITE, 0, 0),       // best
+    grade(2, WHITE, 0, 2),       // best (boundary)
+    grade(4, WHITE, 0, 2.01),    // good
+    grade(6, WHITE, 0, 5),       // good (boundary)
+    grade(8, WHITE, 0, 5.01),    // inaccuracy
+    grade(10, WHITE, 0, 10),     // inaccuracy (boundary)
+    grade(12, WHITE, 0, 10.01),  // mistake
+    grade(14, WHITE, 0, 20),     // mistake (boundary)
+    grade(16, WHITE, 0, 20.01),  // blunder
   ];
   const { counts, graded } = summarize(grades);
   assert.equal(graded, 9);
@@ -79,6 +82,14 @@ test("a flawless game scores 100% and an empty one reports nothing", () => {
   assert.equal(empty.graded, 0);
 });
 
+test("topMistakes ranks by winning chance lost, not centipawns", () => {
+  // Five pawns given away at +15 is still a won game; one pawn at level is not.
+  const grades = [grade(0, WHITE, 500, 0.4), grade(2, WHITE, 100, 14)];
+  const worst = topMistakes(grades, WHITE);
+  assert.equal(worst.length, 1, "the harmless one is not a mistake at all");
+  assert.equal(worst[0].ply, 2);
+});
+
 test("topMistakes ranks by cost, skips good moves, and honours the cap", () => {
   const grades = [
     grade(0, WHITE, 10), grade(2, WHITE, 900),
@@ -90,7 +101,7 @@ test("topMistakes ranks by cost, skips good moves, and honours the cap", () => {
   assert.equal(worst[0].verdict, "Blunder");
   assert.equal(worst[0].moveNumber, 2, "ply 2 is White's move 2");
   // The 10-centipawn move is not a "mistake" and Black's is another colour.
-  assert.ok(worst.every((m) => m.loss > 60));
+  assert.ok(worst.every((m) => ["inaccuracy", "mistake", "blunder"].includes(m.bucket)));
   assert.equal(topMistakes(grades, BLACK).length, 1);
 });
 

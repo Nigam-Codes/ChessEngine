@@ -15,7 +15,7 @@
  */
 
 import { WHITE } from "./engine.js";
-import { hangingPieces } from "./coach.js";
+import { hangingPieces, verdictForLoss } from "./coach.js";
 
 export const HABITS = [
   {
@@ -137,13 +137,16 @@ export function analyzeMove({ prevBoard, nextBoard, move, moveNumber, previousMo
 }
 
 /**
- * Habit events from the coach's grading of a move: `loss` is centipawns
- * given up versus the engine's best move in the same position.
+ * Habit events from the coach's grading of a move: a grade record from
+ * moveGrade (or a bare centipawn loss) versus the engine's best move.
  */
-export function gradingEvents(loss) {
-  if (loss == null) return [];
-  if (loss <= 20) return ["top-move"];
-  if (loss > 150) return ["big-mistake"];
+export function gradingEvents(grade) {
+  if (grade == null) return [];
+  // Same thresholds as every other panel: a grade record, or a bare
+  // centipawn loss read as if the position were level.
+  const { bucket } = verdictForLoss(grade);
+  if (bucket === "best") return ["top-move"];
+  if (bucket === "mistake" || bucket === "blunder") return ["big-mistake"];
   return [];
 }
 

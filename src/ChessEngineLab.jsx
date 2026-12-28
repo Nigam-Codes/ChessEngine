@@ -15,7 +15,16 @@ import {
   nextContext,
 } from "./engine.js";
 import LearnMode from "./LearnMode.jsx";
-import { classifyMove, threatReport, verdictForLoss, PIECE_NAMES } from "./coach.js";
+import {
+  classifyMove,
+  moveGrade,
+  isOnlyMove,
+  explainLine,
+  describeMove,
+  threatReport,
+  verdictForLoss,
+  PIECE_NAMES,
+} from "./coach.js";
 import { summarize, topMistakes, habitReport, criticalMoments } from "./review.js";
 import { targetsForDrag, squareKey } from "./planning.js";
 import { playSound, soundForMove, loadMuted, setMuted, isMuted } from "./sounds.js";
@@ -76,6 +85,7 @@ const COLOR_NAME = { w: "White", b: "Black" };
 // chess.com-style move marks. The buckets come from verdictForLoss in
 // coach.js, so these are a rendering of the existing grades, not a new scale.
 const GRADE_MARKS = {
+  only: "!",
   best: "★",
   good: "✓",
   inaccuracy: "?!",
@@ -393,12 +403,14 @@ export default function ChessEngineLab() {
       if (msg.coach) {
         setCoachReport(msg.coach);
         if (msg.coach.playedScore != null && msg.coach.best) {
-          const loss =
-            pc === WHITE
-              ? msg.coach.bestScore - msg.coach.playedScore
-              : msg.coach.playedScore - msg.coach.bestScore;
-          recordHabitEvents(gradingEvents(loss));
-          setGradeLog((g) => [...g, { moveStr: moveToString(msg.coach.played, msg.coach.board), loss }]);
+          // One grade record — winning chance lost decides it, centipawns
+          // describe it — shared by the habit tracker and the review.
+          const grade = moveGrade(msg.coach.bestScore, msg.coach.playedScore, pc);
+          recordHabitEvents(gradingEvents(grade));
+          setGradeLog((g) => [
+            ...g,
+            { moveStr: moveToString(msg.coach.played, msg.coach.board), ...grade },
+          ]);
         }
       }
       if (!result.move) return;
@@ -513,7 +525,14 @@ export default function ChessEngineLab() {
   const gradeByPly = useMemo(() => {
     if (!reviewGrades) return null;
     const map = new Map();
-    for (const g of reviewGrades) map.set(g.ply, { ...verdictForLoss(g.loss), ...g });
+    for (const g of reviewGrades) {
+      // A move that was the only good one outranks "Excellent" — finding it
+      // took more than avoiding a mistake, and the badge should say so.
+      const verdict = g.only
+        ? { verdict: "Only move!", tone: "good", bucket: "only" }
+        : verdictForLoss(g);
+      map.set(g.ply, { ...g, ...verdict });
+    }
     return map;
   }, [reviewGrades]);
 
@@ -1958,7 +1977,7 @@ export default function ChessEngineLab() {
     const mine = [];
     gradeLog.forEach((g, i) => {
       const ply = plyLog.filter((p) => p.color === playerColor)[i];
-      if (ply) mine.push({ loss: g.loss, msLeft: ply.msLeft });
+      if (ply) mine.push({ loss: g.loss, wpLoss: g.wpLoss, msLeft: ply.msLeft });
     });
     if (mine.length === 0) return null;
     const split = pressureSplit(mine);
@@ -3244,7 +3263,7 @@ export default function ChessEngineLab() {
                 </table>
                 {gradeByPly && (
                   <p className="muted small grade-key">
-                    ★ best · ✓ good · ?! inaccuracy · ? mistake · ?? blunder
+                    ! only move · ★ best · ✓ good · ?! inaccuracy · ? mistake · ?? blunder
                   </p>
                 )}
               </>
