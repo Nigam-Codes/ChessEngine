@@ -11,6 +11,7 @@ import {
   moveToString,
   squareName,
   inCheck,
+  findKing,
   initialContext,
   nextContext,
 } from "./engine.js";
@@ -96,6 +97,12 @@ const GRADE_MARKS = {
   blunder: "??",
 };
 const PROMOTION_NAMES = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" };
+// How long a piece takes to slide. Matches .piece-anim in the stylesheet.
+const SLIDE_MS = 150;
+// The least time between your move and the engine's reply landing: your
+// piece's slide, then a beat. Without it a fast engine answers inside your
+// own animation and the two moves land as one.
+const REPLY_PAUSE_MS = SLIDE_MS + 350;
 // Half the flip: squash shut, swap sides, open again. Matches --flip-ms in the
 // stylesheet — keep the two in step.
 const FLIP_MS = 160;
@@ -279,6 +286,8 @@ export default function ChessEngineLab() {
   const [gameCounts, setGameCounts] = useState({});
 
   const workerRef = useRef(null);
+  // When you last moved, so the engine's reply can wait for your piece to land.
+  const lastOwnMoveAtRef = useRef(0);
   const depthRef = useRef(depth);
   depthRef.current = depth;
   const boardRef = useRef(board);
@@ -346,23 +355,73 @@ export default function ChessEngineLab() {
    * the slide from its old square. Shared so your moves and the engine's
    * behave identically.
    */
-  const announceMove = useCallback((move, { check = false, over = false } = {}) => {
-    playSound(soundForMove(move, { check, gameOver: over }));
+  /**
+   * Slide a move's piece onto the board — or, with `reverse`, back off it,
+   * when stepping backwards through a game. A reverse FLIP: render the piece
+   * one frame at its old offset with transitions off, then drop the offset so
+   * CSS carries it home; no piece identity required.
+   *
+   * The slide also carries what the move captured (faded out as the piece
+   * arrives, faded back in when stepping back) and whether it promoted (the
+   * pawn slides, then turns into its new piece once it has landed).
+   */
+  const slideIdRef = useRef(0);
+  const animateMove = useCallback((move, { reverse = false } = {}) => {
     const reduced =
       typeof matchMedia === "function" &&
       matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced || !move) return;
-    // Render the piece one frame at its old offset, then drop the offset so
-    // CSS transitions it home — a reverse FLIP, no piece identity required.
+    if (reduced || !move) {
+      setSlide(null);
+      return;
+    }
+    const id = ++slideIdRef.current;
+    const capturedAt = move.captured
+      ? { r: move.epCapture ? move.capturedR : move.toR, c: move.epCapture ? move.capturedC : move.toC }
+      : null;
     setSlide({
-      fromR: move.fromR, fromC: move.fromC, toR: move.toR, toC: move.toC,
-      rook: move.castle ? { fromC: move.rook.fromC, toC: move.rook.toC } : null,
+      id,
+      reverse,
+      fromR: reverse ? move.toR : move.fromR,
+      fromC: reverse ? move.toC : move.fromC,
+      toR: reverse ? move.fromR : move.toR,
+      toC: reverse ? move.fromC : move.toC,
+      rook: move.castle
+        ? reverse
+          ? { fromC: move.rook.toC, toC: move.rook.fromC }
+          : { fromC: move.rook.fromC, toC: move.rook.toC }
+        : null,
+      captured: move.captured || null,
+      capturedAt,
+      // Only forwards: stepping back, the pawn simply un-becomes a queen.
+      promotion: !reverse && move.promotion ? move.piece : null,
       phase: "start",
     });
     requestAnimationFrame(() =>
-      requestAnimationFrame(() => setSlide((sl) => (sl ? { ...sl, phase: "end" } : null)))
+      requestAnimationFrame(() =>
+        setSlide((sl) => (sl && sl.id === id ? { ...sl, phase: "end" } : sl))
+      )
     );
+    // Once the slide has finished, a promoting pawn becomes its new piece.
+    if (!reverse && move.promotion) {
+      setTimeout(
+        () => setSlide((sl) => (sl && sl.id === id ? { ...sl, phase: "landed" } : sl)),
+        SLIDE_MS + 10
+      );
+    }
   }, []);
+
+  /**
+   * Everything that happens *around* a move landing: the sound it makes and
+   * the slide from its old square. Shared so your moves and the engine's
+   * behave identically.
+   */
+  const announceMove = useCallback(
+    (move, { check = false, over = false } = {}) => {
+      playSound(soundForMove(move, { check, gameOver: over }));
+      animateMove(move);
+    },
+    [animateMove]
+  );
 
   // Grading quality shouldn't drop with an easy opponent, nor stall the
   // reply at high depths: analyze at depth 3-4 regardless of the slider.
@@ -403,85 +462,103 @@ export default function ChessEngineLab() {
         return;
       }
       const result = msg.reply;
-      const pc = playerColorRef.current;
-      setThinking(false);
-      // The engine pays for its own thinking out of its own clock.
-      if (timedRef.current && turnStartRef.current != null) {
-        const spent = Date.now() - turnStartRef.current;
-        const engine = opposite(pc);
-        setClocks((c) => addIncrement(tick(c, engine, spent), engine));
-        turnStartRef.current = Date.now();
-      }
-      // Keep the position the search ran in: the candidate moves belong to it,
-      // not to the board that exists once the reply has been played, and
-      // naming them against the wrong position would disambiguate wrongly.
-      setTelemetry({ ...result, board: boardRef.current });
-      setViewPly(null); // the engine moved; the live game is the thing to show
-      if (msg.coach) {
-        // The position the explanation is about is the one right after your
-        // move — the next entry in the log, once this reply is appended.
-        setCoachReport({ ...msg.coach, afterPly: plyLogRef.current.length });
-        if (msg.coach.playedScore != null && msg.coach.best) {
-          // One grade record — winning chance lost decides it, centipawns
-          // describe it — shared by the habit tracker and the review.
-          const grade = moveGrade(msg.coach.bestScore, msg.coach.playedScore, pc);
-          recordHabitEvents(gradingEvents(grade));
-          // A mistake or blunder is kept, to come back as a drill in Learn.
-          const { bucket, verdict } = verdictForLoss(grade);
-          if (bucket === "mistake" || bucket === "blunder") {
-            recordMistakes([
-              mistakeFrom({
-                board: msg.coach.board,
-                ctx: msg.coach.ctx,
-                color: pc,
-                played: msg.coach.played,
-                best: msg.coach.best,
-                goodMoves: msg.coach.goodMoves,
-                playedLine: msg.coach.playedLine,
-                verdict,
-                wpLoss: grade.wpLoss,
-              }),
+      /**
+       * Land the engine's move. Called after a short pause (see below), so
+       * "thinking" stays on until the move is actually on the board — which
+       * is also what lets undo, resign or a new game during the pause cancel
+       * it cleanly.
+       */
+      const land = () => {
+        const pc = playerColorRef.current;
+        setThinking(false);
+        // The engine pays for its own thinking out of its own clock.
+        if (timedRef.current && turnStartRef.current != null) {
+          const spent = Date.now() - turnStartRef.current;
+          const engine = opposite(pc);
+          setClocks((c) => addIncrement(tick(c, engine, spent), engine));
+          turnStartRef.current = Date.now();
+        }
+        // Keep the position the search ran in: the candidate moves belong to it,
+        // not to the board that exists once the reply has been played, and
+        // naming them against the wrong position would disambiguate wrongly.
+        setTelemetry({ ...result, board: boardRef.current });
+        setViewPly(null); // the engine moved; the live game is the thing to show
+        if (msg.coach) {
+          // The position the explanation is about is the one right after your
+          // move — the next entry in the log, once this reply is appended.
+          setCoachReport({ ...msg.coach, afterPly: plyLogRef.current.length });
+          if (msg.coach.playedScore != null && msg.coach.best) {
+            // One grade record — winning chance lost decides it, centipawns
+            // describe it — shared by the habit tracker and the review.
+            const grade = moveGrade(msg.coach.bestScore, msg.coach.playedScore, pc);
+            recordHabitEvents(gradingEvents(grade));
+            // A mistake or blunder is kept, to come back as a drill in Learn.
+            const { bucket, verdict } = verdictForLoss(grade);
+            if (bucket === "mistake" || bucket === "blunder") {
+              recordMistakes([
+                mistakeFrom({
+                  board: msg.coach.board,
+                  ctx: msg.coach.ctx,
+                  color: pc,
+                  played: msg.coach.played,
+                  best: msg.coach.best,
+                  goodMoves: msg.coach.goodMoves,
+                  playedLine: msg.coach.playedLine,
+                  verdict,
+                  wpLoss: grade.wpLoss,
+                }),
+              ]);
+            }
+            setGradeLog((g) => [
+              ...g,
+              { moveStr: moveToString(msg.coach.played, msg.coach.board), ...grade },
             ]);
           }
-          setGradeLog((g) => [
-            ...g,
-            { moveStr: moveToString(msg.coach.played, msg.coach.board), ...grade },
-          ]);
         }
-      }
-      if (!result.move) return;
-      const next = applyMove(boardRef.current, result.move);
-      const afterCtx = nextContext(ctxRef.current, result.move);
-      setCtx(afterCtx);
-      // The engine's reply is a ply of this game like any other. It has to be
-      // logged: without it plyLog holds only half the game, which would make
-      // repetition undetectable and the move-list rewind skip every reply.
-      const log = [
-        ...plyLogRef.current,
-        {
-          board: boardRef.current,
-          played: result.move,
-          color: opposite(pc),
-          ctx: ctxRef.current,
-          msLeft: null,
-        },
-      ];
-      setPlyLog(log);
-      const newStatus = outcomeFor({ board: next, turn: pc, ctx: afterCtx, plyLog: log });
-      const over = TERMINAL.has(newStatus);
-      if (over) recordGameEnd();
-      setBoard(next);
-      setStatus(newStatus);
-      setLastMove(result.move);
-      announceMove(result.move, { check: newStatus === "check", over });
-      setTurn(pc);
-      setThreats(threatReport(next, pc));
-      setEvalHistory((h) => [...h, evaluate(next)]);
-      setHistory((h) => [
-        ...h,
-        moveToString(result.move, log[log.length - 1].board) +
-          (newStatus === "checkmate" ? "#" : newStatus === "check" ? "+" : ""),
-      ]);
+        if (!result.move) return;
+        const next = applyMove(boardRef.current, result.move);
+        const afterCtx = nextContext(ctxRef.current, result.move);
+        setCtx(afterCtx);
+        // The engine's reply is a ply of this game like any other. It has to be
+        // logged: without it plyLog holds only half the game, which would make
+        // repetition undetectable and the move-list rewind skip every reply.
+        const log = [
+          ...plyLogRef.current,
+          {
+            board: boardRef.current,
+            played: result.move,
+            color: opposite(pc),
+            ctx: ctxRef.current,
+            msLeft: null,
+          },
+        ];
+        setPlyLog(log);
+        const newStatus = outcomeFor({ board: next, turn: pc, ctx: afterCtx, plyLog: log });
+        const over = TERMINAL.has(newStatus);
+        if (over) recordGameEnd();
+        setBoard(next);
+        setStatus(newStatus);
+        setLastMove(result.move);
+        announceMove(result.move, { check: newStatus === "check", over });
+        setTurn(pc);
+        setThreats(threatReport(next, pc));
+        setEvalHistory((h) => [...h, evaluate(next)]);
+        setHistory((h) => [
+          ...h,
+          moveToString(result.move, log[log.length - 1].board) +
+            (newStatus === "checkmate" ? "#" : newStatus === "check" ? "+" : ""),
+        ]);
+      };
+      // Give your own move time to land before the reply does: a fast engine
+      // otherwise answers inside your piece's slide and the two moves arrive
+      // as one. Never under a clock, where the time is real.
+      const pause = timedRef.current
+        ? 0
+        : Math.max(0, REPLY_PAUSE_MS - (Date.now() - lastOwnMoveAtRef.current));
+      if (pause === 0) land();
+      // Only if this worker is still the game's: a new game, undo or
+      // resignation replaces it, and its reply must then never land.
+      else setTimeout(() => workerRef.current === worker && land(), pause);
     };
     return worker;
   }, [recordHabitEvents, recordGameEnd, announceMove]);
@@ -516,6 +593,13 @@ export default function ChessEngineLab() {
   const shownBoard = viewingHistory ? plyLog[viewPly].board : board;
   // The move that produced the position on screen, so the from/to highlight
   // follows you back through the game.
+  // The king in check on the position shown — live or rewound — gets a glow.
+  // In history the side to move is whoever played the next ply.
+  const checkSquare = useMemo(() => {
+    const side = viewingHistory ? plyLog[viewPly].color : turn;
+    return inCheck(shownBoard, side) ? findKing(shownBoard, side) : null;
+  }, [shownBoard, viewingHistory, viewPly, plyLog, turn]);
+
   const shownLastMove = viewingHistory
     ? viewPly > 0
       ? plyLog[viewPly - 1].played
@@ -526,11 +610,24 @@ export default function ChessEngineLab() {
     (n) => {
       const total = plyLog.length;
       const clamped = Math.max(0, Math.min(total, n));
+      const from = viewPly === null ? total : viewPly;
       setViewPly(clamped >= total ? null : clamped);
       setSelected(null);
       setPromotionChoice(null);
+      // One step is a move: play it, forwards or backwards, with its sound.
+      // A jump of several moves is not a move, and simply appears.
+      if (clamped === from + 1) {
+        const move = plyLog[from].played;
+        animateMove(move);
+        playSound(soundForMove(move));
+      } else if (clamped === from - 1) {
+        animateMove(plyLog[clamped].played, { reverse: true });
+        playSound("move");
+      } else if (clamped !== from) {
+        setSlide(null);
+      }
     },
-    [plyLog.length]
+    [plyLog, viewPly, animateMove]
   );
 
   // ←/→ walk the game, Home/End jump to the ends. Ignored while typing, and
@@ -630,7 +727,10 @@ export default function ChessEngineLab() {
     setViewPly(null); // playing on always snaps back to the live game
     // A move arriving from the other device must not cancel the premove you
     // queued against it — releasing that premove is the whole point.
-    if (!remote) setPremove(null);
+    if (!remote) {
+      setPremove(null);
+      lastOwnMoveAtRef.current = Date.now();
+    }
     setPromotionChoice(null);
     setDrawOffer(null);
     setDrawReply(null);
@@ -1867,6 +1967,20 @@ export default function ChessEngineLab() {
     </div>
   );
 
+  // Keep the move on screen in the list. The list scrolls on its own rather
+  // than growing without limit, and follows the game — or your review of it —
+  // without scrolling the page under your thumb.
+  const moveScrollRef = useRef(null);
+  useEffect(() => {
+    const box = moveScrollRef.current;
+    const cell = box && box.querySelector(".move-cell-current");
+    if (!box || !cell) return;
+    const b = box.getBoundingClientRect();
+    const c = cell.getBoundingClientRect();
+    if (c.top < b.top) box.scrollTop -= b.top - c.top + 6;
+    else if (c.bottom > b.bottom) box.scrollTop += c.bottom - b.bottom + 6;
+  }, [currentPly, history.length]);
+
   /**
    * One move in the list: a button that jumps to the position it produced,
    * carrying its review grade when the game has been analysed.
@@ -2491,6 +2605,7 @@ export default function ChessEngineLab() {
                   isSelected ? "selected" : "",
                   isLast ? "last-move" : "",
                   isPremove ? "premove" : "",
+                  checkSquare && checkSquare.r === r && checkSquare.c === c ? "in-check" : "",
                   !viewingHistory && threatSquares.has(`${r}-${c}`) ? "threat" : "",
                   !viewingHistory && hintSquares.has(`${r}-${c}`) ? "hint" : "",
                   userHighlights.includes(`${r}-${c}`) ? "user-hl" : "",
@@ -2504,19 +2619,48 @@ export default function ChessEngineLab() {
                       squareName(r, c) + (piece ? `, ${piece[0] === "w" ? "white" : "black"} ${piece[1]}` : ", empty")
                     }
                   >
-                    {piece && (
-                      <span
-                        className={
-                          "piece " +
-                          (piece[0] === "w" ? "white-piece" : "black-piece") +
-                          (slide && !viewingHistory ? " piece-anim" : "") +
-                          (drag && drag.from.r === r && drag.from.c === c ? " piece-dragging" : "")
-                        }
-                        style={viewingHistory ? undefined : slideStyle(r, c)}
-                      >
-                        {GLYPHS[piece]}
-                      </span>
-                    )}
+                    {slide && !slide.reverse && slide.captured && slide.capturedAt &&
+                      slide.capturedAt.r === r && slide.capturedAt.c === c && (
+                        // What was taken stays for a moment under the piece
+                        // taking it, and fades as it arrives.
+                        <span
+                          key={`ghost-${slide.id}`}
+                          className={
+                            "piece capture-ghost " +
+                            (slide.captured[0] === "w" ? "white-piece" : "black-piece")
+                          }
+                          aria-hidden="true"
+                        >
+                          {GLYPHS[slide.captured]}
+                        </span>
+                      )}
+                    {piece && (() => {
+                      const arriving = slide && r === slide.toR && c === slide.toC;
+                      // A promoting pawn slides as a pawn and becomes its
+                      // new piece once it has landed.
+                      const asPawn = arriving && slide.promotion && slide.phase !== "landed";
+                      const promoted = arriving && slide.promotion && slide.phase === "landed";
+                      // Stepping back, a captured piece comes back into view.
+                      const restored =
+                        slide && slide.reverse && slide.capturedAt &&
+                        slide.capturedAt.r === r && slide.capturedAt.c === c;
+                      return (
+                        <span
+                          key={restored ? `restored-${slide.id}` : promoted ? `promoted-${slide.id}` : "piece"}
+                          className={
+                            "piece " +
+                            (piece[0] === "w" ? "white-piece" : "black-piece") +
+                            (slide ? " piece-anim" : "") +
+                            (promoted ? " promote-pop" : "") +
+                            (restored ? " capture-return" : "") +
+                            (drag && drag.from.r === r && drag.from.c === c ? " piece-dragging" : "")
+                          }
+                          style={slideStyle(r, c)}
+                        >
+                          {GLYPHS[asPawn ? slide.promotion : piece]}
+                        </span>
+                      );
+                    })()}
                     {badge && (
                       <span className={"grade-badge grade-" + badge.bucket} title={badge.verdict}>
                         {GRADE_MARKS[badge.bucket]}
@@ -3465,6 +3609,7 @@ export default function ChessEngineLab() {
                     </button>
                   </p>
                 )}
+                <div className="move-scroll" ref={moveScrollRef}>
                 <table className="move-list">
                   <tbody>
                     {moveRows.map((row) => (
@@ -3476,6 +3621,7 @@ export default function ChessEngineLab() {
                     ))}
                   </tbody>
                 </table>
+                </div>
                 {gradeByPly && (
                   <p className="muted small grade-key">
                     ! only move · ★ best · ✓ good · ?! inaccuracy · ? mistake · ?? blunder

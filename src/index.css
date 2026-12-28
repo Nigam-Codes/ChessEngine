@@ -401,7 +401,14 @@ button {
   width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
-  max-height: 240px;
+}
+
+/* The list scrolls itself: a table ignores max-height, so the cap lives on a
+   wrapper — otherwise a long game grows the panel without limit. */
+.move-scroll {
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .move-list td {
@@ -1524,3 +1531,66 @@ button {
 }
 
 .learn-empty { margin: 0 0 1rem; max-width: 640px; }
+
+/* ---- Move transitions ---- */
+
+/* The arriving piece sits above whatever it captured — and below the
+   square's markings (move dots, the grade badge, coordinates), which must
+   stay readable over it as they always were. Arrows are above all (z 3). */
+.square .piece { position: relative; z-index: 1; }
+.square .dot,
+.square .grade-badge,
+.square .coord { z-index: 2; }
+
+/* What was taken fades out under the piece taking it. */
+.square .capture-ghost {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: capture-fade 200ms ease-in 70ms forwards;
+}
+
+@keyframes capture-fade {
+  to { opacity: 0; transform: scale(0.7); }
+}
+
+/* Stepping back, a captured piece comes back into view. */
+.capture-return { animation: capture-in 220ms ease-out; }
+
+@keyframes capture-in {
+  from { opacity: 0; transform: scale(0.75); }
+}
+
+/* A pawn that has just promoted pops into its new piece. */
+.promote-pop { animation: promote-pop 280ms ease-out; }
+
+@keyframes promote-pop {
+  0% { transform: scale(0.55); opacity: 0.3; }
+  60% { transform: scale(1.18); opacity: 1; filter: drop-shadow(0 0 6px rgba(242, 193, 78, 0.9)); }
+  100% { transform: scale(1); }
+}
+
+/* The king in check glows red, and pulses once when the check lands. */
+.square.in-check {
+  background-image: radial-gradient(circle, rgba(255, 64, 64, 0.95) 0%, rgba(255, 64, 64, 0.45) 40%, transparent 72%);
+  animation: check-pulse 420ms ease-out;
+}
+
+@keyframes check-pulse {
+  0% { background-size: 40% 40%; }
+  60% { background-size: 125% 125%; }
+  100% { background-size: 100% 100%; }
+}
+
+.square.in-check { background-position: center; background-repeat: no-repeat; }
+
+@media (prefers-reduced-motion: reduce) {
+  .square .capture-ghost { display: none; }
+  .capture-return,
+  .promote-pop,
+  .square.in-check { animation: none !important; }
+}
