@@ -7,7 +7,7 @@
  * attack. It hangs whatever the engine replied to 1. e4 with, because the
  * pawn on b7 and the knight on b8 both still guard a6.
  */
-import { open, sq, play, engineIdle, finish, main } from "./_harness.mjs";
+import { open, sq, play, centre, engineIdle, finish, main } from "./_harness.mjs";
 
 main(async () => {
   const { browser, page, errors } = await open();
@@ -92,6 +92,56 @@ main(async () => {
     throw new Error("blunder check should be remembered");
   }
   console.log("PASS: blunder check is remembered across a reload");
+
+  /* --- A move that isn't allowed gets the rule, not silence --------------------- */
+
+  const note = () => page.$eval(".rule-note", (el) => el.innerText).catch(() => null);
+  const expectNote = async (what, pattern) => {
+    const text = await note();
+    if (!text || !pattern.test(text)) throw new Error(`${what}: expected ${pattern}, got ${text}`);
+    return text;
+  };
+  const drag = async (from, to) => {
+    const [fx, fy] = await centre(page, from);
+    const [tx, ty] = await centre(page, to);
+    await page.mouse.move(fx, fy);
+    await page.mouse.down();
+    await page.mouse.move(fx + 8, fy - 8, { steps: 2 });
+    await page.mouse.move(tx, ty, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  const [, topBefore] = await centre(page, "a1");
+  await page.click(sq("a1"));
+  await expectNote("a boxed-in rook", /Not allowed\. This rook is boxed in by your own pieces\./);
+  const [, topAfter] = await centre(page, "a1");
+  if (Math.abs(topBefore - topAfter) > 0.5) throw new Error("the message must not move the board");
+  await page.click(sq("g1"));
+  if (await note()) throw new Error("picking a piece that can move should clear the message");
+  await page.click(sq("g4"));
+  const shape = await expectNote("a knight moving straight", /A knight moves in an L/);
+  console.log(`PASS: an illegal click names the rule, without moving the board — “${shape}”`);
+
+  await drag("e2", "e5");
+  await expectNote("a pawn dragged too far", /A pawn/);
+  await drag("e1", "h1");
+  const castle = await expectNote("the king dropped on its rook", /can't castle yet: the bishop on f1 is in the way/);
+  console.log(`PASS: dragging counts too, and king onto rook is read as castling — “${castle}”`);
+
+  await play(page, "e2", "e4");
+  if (await note()) throw new Error("a legal move should clear the message");
+  await engineIdle(page);
+
+  await page.uncheck('label:has-text("Teacher mode") input');
+  await page.click(sq("a1"));
+  if (await note()) throw new Error("without Teacher mode, nothing should be explained");
+  // Left on, Teacher mode must still stay out of a two-player game.
+  await page.check('label:has-text("Teacher mode") input');
+  await page.click('.mode-tabs button:has-text("2 Players")');
+  await page.waitForSelector('label:has-text("Auto-flip")');
+  await page.click(sq("a1"));
+  if (await note()) throw new Error("two-player games are coached after the game, not during it");
+  console.log("PASS: silent without Teacher mode, and in two-player games");
 
   await finish(browser, errors, "ALL TEACHER TESTS PASSED");
 });

@@ -241,9 +241,10 @@ in `src/rulesLessons.js`; every question carries a claim ("this move is
 illegal", "this is stalemate") that `tests/rulesLessons.test.js` puts to
 the engine, so an answer can't be wrong about the rules.
 
-Anywhere in Learn, a move that isn't allowed is met with the rule that
-forbids it, such as "You're in check from the rook on e8, and taking the
-queen doesn't stop it" (`src/whyNot.js`).
+A move that isn't allowed is met with the rule that forbids it, such as
+"You're in check from the rook on e8, and taking the queen doesn't stop it"
+(`src/whyNot.js`). That holds everywhere in Learn, and in games against the
+engine with Teacher mode on.
 
 The rest of the tab holds "select and play" tutorials: real positions where
 you must find and play the tactic yourself. Each drill walks you through

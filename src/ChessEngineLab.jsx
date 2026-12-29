@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useEffect, useRef, useState } from "react";
+import React, { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   WHITE,
   BLACK,
@@ -40,6 +40,7 @@ import { isNative } from "./pwa.js";
 import { cardModel, drawCard, CARD_WIDTH, CARD_HEIGHT } from "./share.js";
 import { buildWalkthrough } from "./walkthrough.js";
 import { mistakeFrom, recordMistakes } from "./mistakes.js";
+import { whyIllegal, whyStuck } from "./whyNot.js";
 import { useOnlineSession, loadSession, saveSession } from "./useOnlineSession.js";
 import {
   encodeMove,
@@ -252,6 +253,9 @@ export default function ChessEngineLab() {
   });
   // A move held back by the blunder check: { move, warning }.
   const [pendingMove, setPendingMove] = useState(null);
+  // Why the move you just tried isn't allowed: { text, board }. It belongs to
+  // the position it was said about, so any move or undo retires it.
+  const [ruleNote, setRuleNote] = useState(null);
   // "Show me": the coach's explanation drawn on the position it is about.
   // { ply, arrows } — active only while the board is showing that ply.
   const [coachLens, setCoachLens] = useState(null);
@@ -324,6 +328,9 @@ export default function ChessEngineLab() {
   // The side the person at the keyboard may move right now. Against the engine
   // or online that's always your colour; in hot-seat it's whoever is on move.
   const controlledColor = vsHuman && !online ? turn : playerColor;
+  // Teacher mode names the rule behind a refused move. Same reach as the rest
+  // of the live coach: against the engine, without a clock.
+  const explainsRules = teacherMode && !vsHuman && !timed;
 
   // ---- Online play -------------------------------------------------------
   const net = useOnlineSession();
@@ -657,7 +664,10 @@ export default function ChessEngineLab() {
 
   // ←/→ walk the game, Home/End jump to the ends. Ignored while typing, and
   // while the picker is up — Escape owns that.
-  useEffect(() => {
+  // A layout effect, so the handler changes in the same update as the board.
+  // Attached any later, a key pressed just as the engine moved would count
+  // from the game as it was before, and ← would jump to the start.
+  useLayoutEffect(() => {
     const onKey = (e) => {
       if (promotionChoice) return;
       const tag = e.target?.tagName;
@@ -908,10 +918,11 @@ export default function ChessEngineLab() {
     playMove(move);
   };
 
-  const handleSquareClick = (r, c) => {
+  const handleSquareClick = (r, c, { dropped = false } = {}) => {
     // A click elsewhere while the blunder check is asking means "no, let me
     // look again" — the click then does whatever it would have done.
     if (pendingMove) setPendingMove(null);
+    if (ruleNote) setRuleNote(null);
     if (drawMode) return; // clicks draw, they don't move pieces
     // Any left click wipes the sketch, like on chess.com.
     if (userArrows.length || userHighlights.length) {
@@ -974,10 +985,24 @@ export default function ChessEngineLab() {
       return;
     }
 
+    const explain = (text) => {
+      if (explainsRules && text) setRuleNote({ text, board });
+    };
     const piece = board[r][c];
     if (piece && piece[0] === controlledColor) {
-      setSelected(selected && selected.r === r && selected.c === c ? null : { r, c });
+      const same = selected && selected.r === r && selected.c === c;
+      if (dropped && selected) {
+        // Clicking another of your pieces picks it up instead, but dropping
+        // one onto it was a try. King onto rook is a try at castling.
+        const castling = board[selected.r][selected.c][1] === "k" && piece[1] === "r" && selected.r === r;
+        const to = castling && selected.c === 4 ? { r, c: c > 4 ? 6 : 2 } : { r, c };
+        explain(whyIllegal(board, controlledColor, ctx, selected, to));
+      } else if (!same) {
+        explain(whyStuck(board, controlledColor, ctx, { r, c }));
+      }
+      setSelected(same ? null : { r, c });
     } else {
+      if (selected) explain(whyIllegal(board, controlledColor, ctx, selected, { r, c }));
       setSelected(null);
     }
   };
@@ -2288,7 +2313,7 @@ export default function ChessEngineLab() {
       // Dropping back where you started just leaves the piece selected, so a
       // mis-grab doesn't deselect. Anywhere else goes through the same
       // handler a click would, so there is one move path, not two.
-      if (sq && !(sq.r === from.r && sq.c === from.c)) handleSquareClick(sq.r, sq.c);
+      if (sq && !(sq.r === from.r && sq.c === from.c)) handleSquareClick(sq.r, sq.c, { dropped: true });
       return;
     }
     const start = drawStartRef.current;
@@ -2901,6 +2926,13 @@ export default function ChessEngineLab() {
               </div>
             )}
           </div>
+
+          {/* Below the board, not above: appearing must not shift the squares. */}
+          {explainsRules && ruleNote && ruleNote.board === board && !reviewing && !gameOver && (
+            <p className="rule-note" role="status">
+              <strong>Not allowed.</strong> {ruleNote.text}
+            </p>
+          )}
 
           {capturedStrip(bottomColor)}
 

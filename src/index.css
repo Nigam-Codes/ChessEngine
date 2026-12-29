@@ -1653,3 +1653,14 @@ button {
 .rules-glance > div:first-child { border-top: 0; }
 .rules-glance dt { font-weight: 700; }
 .rules-glance dd { margin: 0; color: var(--text-muted); }
+
+/* The same message in a real game, with Teacher mode on. */
+.rule-note {
+  max-width: 560px;
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.7rem;
+  border-left: 3px solid #f2c14e;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  font-size: 0.92rem;
+}

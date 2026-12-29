@@ -87,5 +87,34 @@ main(async () => {
   if (!/white p/.test(await labelOf(page, "e2"))) throw new Error("the start should have a pawn on e2");
   console.log("PASS: and back again to the starting position");
 
+  /* --- ← in the instant the engine moves ------------------------------------- */
+
+  // On a slow device there was a gap between the reply appearing and the arrow
+  // keys knowing about it, and a ← in that gap jumped to the start. A slowed
+  // CPU opens the gap nearly every time; the key is pressed from inside the
+  // page, the moment the reply is on screen.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  for (let i = 0; i < 4; i++) {
+    await page.click('button:has-text("New game")');
+    await page.evaluate(() => {
+      window.__landed = null;
+      const pos = () => document.querySelector(".board-nav .move-nav-pos")?.innerText.trim();
+      const watch = new MutationObserver(() => {
+        if (pos() !== "2 / 2") return;
+        watch.disconnect();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        setTimeout(() => (window.__landed = pos()), 200);
+      });
+      watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await play(page, "d2", "d4");
+    await page.waitForFunction(() => window.__landed, null, { timeout: 60000 });
+    const landed = await page.evaluate(() => window.__landed);
+    if (landed !== "1 / 2") throw new Error(`← as the engine moved should step back one, landed on ${landed}`);
+  }
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  console.log("PASS: ← pressed in the instant the engine moves still steps back just one, even on a slow device");
+
   await finish(browser, errors, "ALL DRAW-RULE TESTS PASSED");
 });
