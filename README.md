@@ -9,7 +9,7 @@ touch screens) sketches arrows on the board, dragging within one square
 highlights it, Shift/Alt/Ctrl pick red/blue/green, and a left click wipes
 the sketch. **Sketched arrows have to be legal chess** — see below. Flipping
 the board animates. Switch to
-**Learn mode** for hands-on drills across tactics, openings, and endgames.
+**Learn mode** for a course on the rules and hands-on drills across tactics, openings, and endgames.
 At low strength levels the engine also makes human-like mistakes instead of
 just searching shallower. See `PLAN.md` for the full roadmap toward the
 AI-coach feature set.
@@ -231,7 +231,21 @@ including how GitHub builds an installable Android APK for you on every push.
 
 ## Learn mode
 
-The **Learn** tab holds "select and play" tutorials: real positions where
+New to chess? **Rules** is a course of 15 short lessons, in order: the goal,
+how each piece moves, what the king can't take, the three ways out of
+check, what you can't do while in check, pins, double check, checkmate
+versus stalemate, castling, en passant, promotion and draws, ending in a
+quiz. You play the moves or answer questions on a real board, finished
+lessons keep a tick, and a one-page summary sits beside them. Lessons live
+in `src/rulesLessons.js`; every question carries a claim ("this move is
+illegal", "this is stalemate") that `tests/rulesLessons.test.js` puts to
+the engine, so an answer can't be wrong about the rules.
+
+Anywhere in Learn, a move that isn't allowed is met with the rule that
+forbids it, such as "You're in check from the rook on e8, and taking the
+queen doesn't stop it" (`src/whyNot.js`).
+
+The rest of the tab holds "select and play" tutorials: real positions where
 you must find and play the tactic yourself. Each drill walks you through
 a line step by step. **Offense**: knight fork, pawn fork, attacking a
 pinned piece, skewer, discovered attack, the queen's double attack,

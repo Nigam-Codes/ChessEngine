@@ -15,16 +15,16 @@
 import { initialBoard, initialContext } from "./engine.js";
 
 /** Castling rights intact, no en-passant target — for drills that castle. */
-const canCastle = () => initialContext();
+export const canCastle = () => initialContext();
 
 /** An en-passant target square, e.g. epAt("d6"). */
-const epAt = (sq) => ({
+export const epAt = (sq) => ({
   rights: { wk: false, wq: false, bk: false, bq: false },
   ep: { r: 8 - Number(sq[1]), c: sq.charCodeAt(0) - 97 },
 });
 
 /** Build an 8×8 board from { e4: "wp", g8: "bk", ... }. */
-function pos(pieces) {
+export function pos(pieces) {
   const board = Array.from({ length: 8 }, () => Array(8).fill(""));
   for (const [sq, piece] of Object.entries(pieces)) {
     board[8 - Number(sq[1])][sq.charCodeAt(0) - 97] = piece;
@@ -33,10 +33,10 @@ function pos(pieces) {
 }
 
 /** "e4" → [4, 4] (row, column). */
-const rc = (s) => [8 - Number(s[1]), s.charCodeAt(0) - 97];
+export const rc = (s) => [8 - Number(s[1]), s.charCodeAt(0) - 97];
 
 /** A from→to move in board coordinates. */
-const mv = (from, to) => ({ from: rc(from), to: rc(to) });
+export const mv = (from, to) => ({ from: rc(from), to: rc(to) });
 
 export const DRILLS = [
   {
@@ -460,7 +460,7 @@ export const DRILLS = [
         accept: [mv("e1", "g1")],
         reply: null,
         explain:
-          "O-O! The king hides on g1 behind three untouched pawns, and the rook lands on f1 pointing down the half-open f-file. One move, two jobs done.",
+          "O-O! The king hides on g1 behind three untouched pawns, and the rook lands on f1, ready to join the game. One move, two jobs done.",
         hint: { text: "King to g1 — the rook jumps over to f1 by itself.", arrow: mv("e1", "g1") },
         traps: [
           {
@@ -478,23 +478,44 @@ export const DRILLS = [
     title: "Castling: when you're not allowed",
     tactic: "Defense",
     intro:
-      "Castling has three restrictions people forget: you cannot castle out of check, through a square the enemy attacks, or into check. Here the bishop on a6 rakes the f1 square — so the king may not cross it. Find another way to get safe.",
+      "Castling has three restrictions people forget: you cannot castle out of check, through a square the enemy attacks, or into check. Here the bishop on a6 rakes the f1 square — so the king may not cross it. Fix that first, then castle.",
     position: pos({
-      e1: "wk", h1: "wr", f2: "wp", g2: "wp", h2: "wp",
+      e1: "wk", h1: "wr", c2: "wp", d2: "wp", f2: "wp", g2: "wp", h2: "wp",
       a6: "bb", e8: "bk", a8: "br", h7: "bp",
     }),
     context: canCastle(),
     steps: [
       {
-        task: "Castling is unavailable. Block the bishop's diagonal instead.",
-        accept: [mv("h1", "f1"), mv("e1", "d1"), mv("e1", "d2")],
+        task: "Castling is unavailable. Shut the bishop's diagonal with a pawn that is protected.",
+        accept: [mv("d2", "d3")],
         reply: mv("h7", "h6"),
         explain:
-          "Right — Rf1 blocks the diagonal (and next move you could still castle if the king were free), while a king step also solves the immediate problem. Notice the engine never offered you g1: the rule is enforced, not suggested.",
+          "The bishop now stops at d3, so f1 is no longer attacked — and c2 protects the pawn, so taking it would lose the bishop. Neither your king nor your rook has moved, so castling is still yours.",
         hint: {
-          text: "The bishop attacks f1 through the empty diagonal — put something on f1, or move the king.",
-          arrow: mv("h1", "f1"),
+          text: "The bishop attacks f1 along the diagonal a6–f1. A pawn on d3 closes it, and c2 backs it up.",
+          arrow: mv("d2", "d3"),
         },
+        traps: [
+          {
+            to: rc("c4"),
+            text: "That closes the diagonal, but nothing protects the pawn: the bishop simply takes it and attacks f1 again.",
+          },
+          {
+            to: rc("f1"),
+            text: "That gives the rook away to the bishop — and once that rook or the king has moved, castling on this side is gone for good.",
+          },
+          {
+            to: rc("d1"),
+            text: "The king is safe there, but once it has moved it can never castle.",
+          },
+        ],
+      },
+      {
+        task: "The path is clear. Castle: click the king, then two squares over.",
+        accept: [mv("e1", "g1")],
+        reply: null,
+        explain: "Castled. The rule never took the right away — it only said not yet.",
+        hint: { text: "King to g1; the rook comes to f1 by itself.", arrow: mv("e1", "g1") },
       },
     ],
     outro:

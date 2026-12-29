@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   WHITE, BLACK, opposite, legalMoves, applyMove, cloneBoard, squareName,
-  EMPTY_CONTEXT, nextContext,
+  EMPTY_CONTEXT, nextContext, inCheck, findKing,
 } from "./engine.js";
 import { GLYPHS } from "./MiniBoard.jsx";
 import ArrowLayer from "./Arrows.jsx";
 import { DRILLS } from "./drills.js";
+import { RULES_LESSONS, RULES_PATH, RULES_AT_A_GLANCE } from "./rulesLessons.js";
+import { whyIllegal, whyStuck } from "./whyNot.js";
 import {
   loadMistakes,
   saveMistakes,
@@ -24,10 +26,17 @@ import {
  * Built-in drills are played as White. "Your mistakes" are positions from
  * your own games, played as whichever side you were — so a drill may set
  * `color`, and the board turns to match.
+ *
+ * "Rules" is a course rather than a set of puzzles: lessons in a fixed order,
+ * where a step may bring its own position or ask a question instead of
+ * wanting a move. Everywhere in Learn, a move that isn't allowed is met with
+ * the rule that forbids it, not with silence.
  */
+const RULES = "Rules";
 const MISTAKES = "Your mistakes";
-const CATEGORIES = ["All", "Offense", "Defense", "Strategy", "Opening", "Endgame", MISTAKES];
+const CATEGORIES = ["All", RULES, "Offense", "Defense", "Strategy", "Opening", "Endgame", MISTAKES];
 const TAG_CLASS = {
+  [RULES]: "tag-rules",
   Offense: "tag-offense",
   Defense: "tag-defense",
   Strategy: "tag-strategy",
@@ -35,6 +44,24 @@ const TAG_CLASS = {
   Endgame: "tag-endgame",
   [MISTAKES]: "tag-mistakes",
 };
+
+/** Which lessons and drills you've finished, so a course remembers its place. */
+const LEARNED_KEY = "chess-lab-learned-v1";
+function loadLearned() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(LEARNED_KEY) || "[]");
+    return new Set(Array.isArray(ids) ? ids : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveLearned(ids) {
+  try {
+    localStorage.setItem(LEARNED_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Storage full or blocked: the ticks just last for this visit.
+  }
+}
 
 export default function LearnMode() {
   const [category, setCategory] = useState("All");
@@ -52,8 +79,8 @@ export default function LearnMode() {
     return order.filter((id) => byId.has(id)).map((id) => mistakeToDrill(byId.get(id), now));
   }, [mistakes, order, now]);
   const dueCount = useMemo(() => dueMistakes(mistakes, now).length, [mistakes, now]);
-  const DRILLS_ALL = useMemo(() => [...DRILLS, ...mistakeDrills], [mistakeDrills]);
-  const drill = DRILLS_ALL[drillIndex] || DRILLS[0];
+  const DRILLS_ALL = useMemo(() => [...RULES_LESSONS, ...DRILLS, ...mistakeDrills], [mistakeDrills]);
+  const drill = DRILLS_ALL[drillIndex] || DRILLS_ALL[0];
   // The side you play in this drill.
   const side = drill.color || WHITE;
   // A miss on a saved mistake counts once per attempt, however many tries.
@@ -68,6 +95,18 @@ export default function LearnMode() {
   const [lastMove, setLastMove] = useState(null);
   const [feedback, setFeedback] = useState(null); // { tone: "good" | "bad", text }
   const [hintShown, setHintShown] = useState(false);
+  // Answered, and waiting for Continue: the board still shows the result,
+  // because the next step will replace it (or because it was a question).
+  const [answered, setAnswered] = useState(false);
+  const [reveal, setReveal] = useState([]); // arrows that explain the answer
+  const [tried, setTried] = useState([]); // wrong choices for this question
+  const [slips, setSlips] = useState([]); // questions not right first time
+  const [learned, setLearned] = useState(loadLearned);
+  const continueRef = useRef(null);
+  useEffect(() => {
+    // Keep keyboard users in place without yanking a phone's page around.
+    if (answered && continueRef.current) continueRef.current.focus({ preventScroll: true });
+  }, [answered]);
 
   const done = stepIndex >= drill.steps.length;
   const step = done ? null : drill.steps[stepIndex];
@@ -82,17 +121,70 @@ export default function LearnMode() {
     setLastMove(null);
     setFeedback(null);
     setHintShown(false);
+    setAnswered(false);
+    setReveal([]);
+    setTried([]);
+    setSlips([]);
+  };
+
+  /** A step is done: explain it, then move on, or wait for Continue. */
+  const finishStep = () => {
+    const following = drill.steps[stepIndex + 1];
+    const hold = following && (step.choices || following.position);
+    setSelected(null);
+    setHintShown(false);
+    setFeedback({
+      tone: "good",
+      text: step.explain + (!following && drill.outro ? ` ${drill.outro}` : ""),
+    });
+    setReveal(hold || !following ? step.reveal || [] : []);
+    if (hold) {
+      setAnswered(true);
+      return;
+    }
+    setStepIndex(stepIndex + 1);
+    if (!following && !drill.mistakeId && !learned.has(drill.id)) {
+      const next = new Set(learned).add(drill.id);
+      setLearned(next);
+      saveLearned(next);
+    }
+  };
+
+  const continueLesson = () => {
+    const following = drill.steps[stepIndex + 1];
+    if (following.position) {
+      setBoard(cloneBoard(following.position));
+      setCtx(following.context || EMPTY_CONTEXT);
+      setLastMove(null);
+    }
+    setStepIndex(stepIndex + 1);
+    setAnswered(false);
+    setReveal([]);
+    setTried([]);
+    setFeedback(null);
+  };
+
+  const choose = (i) => {
+    if (answered || done) return;
+    if (i === step.answer) {
+      finishStep();
+      return;
+    }
+    setTried((t) => [...t, i]);
+    setSlips((list) => (list.includes(stepIndex) ? list : [...list, stepIndex]));
+    setFeedback({ tone: "bad", text: `Not quite. ${step.wrong}` });
   };
 
   const targets = useMemo(() => {
-    if (!selected || done) return [];
+    if (!selected || done || answered) return [];
     return legalMoves(board, side, ctx).filter(
       (m) => m.fromR === selected.r && m.fromC === selected.c
     );
-  }, [board, selected, done, ctx, side]);
+  }, [board, selected, done, answered, ctx, side]);
 
   const handleClick = (r, c) => {
-    if (done) return;
+    // A question is answered with its buttons; the board is just the picture.
+    if (done || answered || step.choices) return;
     // Same castling shortcut as the main board: click the king two squares
     // over, or click your own rook.
     const move =
@@ -128,7 +220,7 @@ export default function LearnMode() {
           tone: "bad",
           text: trap
             ? trap.text
-            : "Not quite — that lets the chance slip. Look again, or press Hint.",
+            : step.miss || "Not quite — that lets the chance slip. Look again, or press Hint.",
         });
         setSelected(null);
         return;
@@ -155,37 +247,71 @@ export default function LearnMode() {
       setCtx(nextCtx);
       setBoard(next);
       setLastMove(last);
-      setSelected(null);
-      setHintShown(false);
-      setStepIndex(stepIndex + 1);
-      setFeedback({
-        tone: "good",
-        text: step.explain + (isLastStep && drill.outro ? ` ${drill.outro}` : ""),
-      });
+      finishStep();
       return;
     }
     const piece = board[r][c];
     if (piece && piece[0] === side) {
-      setSelected(selected && selected.r === r && selected.c === c ? null : { r, c });
-    } else {
-      setSelected(null);
+      if (selected && selected.r === r && selected.c === c) {
+        setSelected(null);
+        return;
+      }
+      setSelected({ r, c });
+      const stuck = whyStuck(board, side, ctx, { r, c });
+      if (stuck) setFeedback({ tone: "rule", text: stuck });
+      else if (feedback && feedback.tone === "rule") setFeedback(null);
+    } else if (selected) {
+      // Not a legal move. Say which rule is in the way, and keep the piece
+      // picked up so another square can be tried. This is not a wrong answer:
+      // it never counts against a saved mistake.
+      const why = whyIllegal(board, side, ctx, selected, { r, c });
+      if (why) setFeedback({ tone: "rule", text: why });
+      else setSelected(null);
     }
   };
 
   const arrows =
     hintShown && step && step.hint && step.hint.arrow
       ? [{ ...step.hint.arrow, color: "green" }]
-      : [];
+      : reveal;
 
-  const visible = DRILLS_ALL.map((d, i) => ({ drill: d, index: i })).filter(
-    ({ drill: d }) => category === "All" || d.tactic === category
-  );
+  // The king in check glows, as in a real game — except while the question is
+  // whether it *is* in check, which the glow would answer.
+  const checkSquare = useMemo(() => {
+    if (step && step.claim && step.claim.status && !answered) return null;
+    const color = [WHITE, BLACK].find((k) => findKing(board, k) && inCheck(board, k));
+    return color ? findKing(board, color) : null;
+  }, [board, step, answered]);
+
+  /** What a category lists, in order. Rules is a path, with its own order. */
+  const listFor = (cat) => {
+    const all = DRILLS_ALL.map((d, i) => ({ drill: d, index: i }));
+    if (cat === "All") return all;
+    if (cat === RULES) return RULES_PATH.map((id) => all.find((x) => x.drill.id === id));
+    return all.filter((x) => x.drill.tactic === cat);
+  };
+  const visible = listFor(category);
+  const place = visible.findIndex(({ index }) => index === drillIndex);
 
   const pickCategory = (cat) => {
     setCategory(cat);
-    const first = DRILLS_ALL.findIndex((d) => cat === "All" || d.tactic === cat);
-    if (first !== -1 && (cat !== "All" && drill.tactic !== cat)) loadDrill(first);
+    const list = listFor(cat);
+    if (list.length === 0 || list.some(({ index }) => index === drillIndex)) return;
+    // The course opens where you left off; the rest open at their first drill.
+    const next = cat === RULES && list.find((x) => !learned.has(x.drill.id));
+    loadDrill((next || list[0]).index);
   };
+  const isLesson = drill.tactic === RULES;
+
+  // On a phone the lists are single rows that scroll sideways. Keep the
+  // current one in view by moving the row itself, never the page.
+  const navRef = useRef(null);
+  useEffect(() => {
+    const row = navRef.current;
+    const chip = row && row.querySelector(".chip-active");
+    if (!chip || row.scrollWidth <= row.clientWidth) return;
+    row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
+  }, [drillIndex, category]);
 
   return (
     <section className="learn" aria-label="Learn mode">
@@ -207,7 +333,7 @@ export default function LearnMode() {
           every mistake and blunder the coach finds lands here, to practise until it sticks.
         </p>
       )}
-      <div className="drill-nav" role="tablist" aria-label="Drills">
+      <div className="drill-nav" role="tablist" aria-label="Drills" ref={navRef}>
         {visible.map(({ drill: d, index: i }, n) => (
           <button
             key={d.id}
@@ -217,6 +343,7 @@ export default function LearnMode() {
             aria-selected={i === drillIndex}
           >
             {n + 1}. {d.title}
+            {learned.has(d.id) && <span className="drill-learned" title="Finished"> ✓</span>}
           </button>
         ))}
       </div>
@@ -246,6 +373,7 @@ export default function LearnMode() {
                   dark ? "dark" : "light",
                   isSelected ? "selected" : "",
                   isLast ? "last-move" : "",
+                  checkSquare && checkSquare.r === r && checkSquare.c === c ? "in-check" : "",
                 ].join(" ");
                 return (
                   <button
@@ -297,22 +425,48 @@ export default function LearnMode() {
 
             {!done && (
               <p className="drill-task">
-                <strong>Step {stepIndex + 1} of {drill.steps.length}:</strong> {step.task}
+                <strong>
+                  {drill.quiz ? "Question" : "Step"} {stepIndex + 1} of {drill.steps.length}:
+                </strong>{" "}
+                {step.task}
               </p>
+            )}
+            {!done && step.choices && (
+              <div className="drill-choices" role="group" aria-label="Answers">
+                {step.choices.map((text, i) => (
+                  <button
+                    key={text}
+                    className={
+                      "reset drill-choice" +
+                      (answered && i === step.answer ? " choice-right" : "") +
+                      (tried.includes(i) ? " choice-wrong" : "")
+                    }
+                    onClick={() => choose(i)}
+                    disabled={answered || tried.includes(i)}
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
             )}
             {done && (
               <p className="drill-task drill-done" role="status">
-                ✔ Drill complete!
-                {drillIndex < DRILLS_ALL.length - 1 && " Try the next one."}
+                {drill.quiz
+                  ? `✔ You got ${drill.steps.length - slips.length} of ${drill.steps.length} right first time.`
+                  : isLesson
+                    ? "✔ Lesson complete!"
+                    : "✔ Drill complete!"}
+                {place !== -1 && place < visible.length - 1 && " Try the next one."}
               </p>
             )}
 
             {feedback && (
               <p
-                className={"drill-feedback " + (feedback.tone === "good" ? "feedback-good" : "feedback-bad")}
+                className={`drill-feedback feedback-${feedback.tone}`}
                 role="status"
                 aria-live="polite"
               >
+                {feedback.tone === "rule" && <strong>Not allowed. </strong>}
                 {feedback.text}
               </p>
             )}
@@ -320,32 +474,57 @@ export default function LearnMode() {
               <p className="drill-feedback feedback-hint">{step.hint.text}</p>
             )}
 
-            <div className="drill-buttons">
-              <button className="reset" onClick={() => setHintShown(true)} disabled={done || hintShown}>
-                Hint
+            {answered && (
+              <button ref={continueRef} className="reset drill-continue" onClick={continueLesson}>
+                Continue →
               </button>
+            )}
+
+            <div className="drill-buttons">
+              {(done || !step.choices) && (
+                <button
+                  className="reset"
+                  onClick={() => setHintShown(true)}
+                  disabled={done || answered || hintShown}
+                >
+                  Hint
+                </button>
+              )}
               <button className="reset" onClick={() => loadDrill(drillIndex)}>
-                Restart drill
+                {isLesson ? "Start over" : "Restart drill"}
               </button>
               <button
                 className="reset"
-                onClick={() => {
-                  const at = visible.findIndex(({ index }) => index === drillIndex);
-                  if (at !== -1 && at < visible.length - 1) loadDrill(visible[at + 1].index);
-                }}
-                disabled={visible.findIndex(({ index }) => index === drillIndex) >= visible.length - 1}
+                onClick={() => loadDrill(visible[place + 1].index)}
+                disabled={place === -1 || place >= visible.length - 1}
               >
-                Next drill →
+                {category === RULES ? "Next lesson →" : "Next drill →"}
               </button>
             </div>
           </section>
+
+          {(category === RULES || isLesson) && !(drill.quiz && !done) && (
+            <section className="panel" aria-label="The rules at a glance">
+              <h2>The rules at a glance</h2>
+              <dl className="rules-glance">
+                {RULES_AT_A_GLANCE.map(([term, text]) => (
+                  <div key={term}>
+                    <dt>{term}</dt>
+                    <dd>{text}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
 
           <section className="panel" aria-label="How Learn mode works">
             <h2>How this works</h2>
             <p className="muted small">
               Click a piece, then a highlighted square, and try to find the
-              tactic yourself. Wrong tries are explained, not punished — and
-              the Hint button draws the answer as a green arrow. Built-in
+              tactic yourself. Wrong tries are explained, not punished; if a
+              move isn't allowed, you're told which rule is in the way. New
+              to chess? Start with <strong>Rules</strong> and take the
+              lessons in order. The Hint button draws the answer as a green arrow. Built-in
               drills are played as White; your own mistakes as the side you
               were, and they come back on a schedule — sooner when you miss
               them, later when you get them right.
