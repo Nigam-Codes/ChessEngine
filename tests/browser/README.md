@@ -27,6 +27,8 @@ environment was reclaimed. Anything worth running twice is worth committing.
 | `themes` | board colour schemes and live opening names |
 | `sharecard` | the exportable PNG — signature, size, and that it is not blank |
 | `walkthrough` | the guided teacher-mode post-mortem |
+| `fullgame` | playing a lesson's full game, its goal, and the trophy |
+| `engines` | every outside engine playing, plus fallback, switching and offline |
 
 ## Running
 

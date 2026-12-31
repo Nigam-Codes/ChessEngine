@@ -10,6 +10,10 @@
  *   - the page itself: network first, so online you always get the latest
  *     app; offline, or on a connection too slow to wait for, the cached one.
  *   - everything else of ours: cache first — hashed files never change.
+ *   - the outside engines: kept from the first time one is chosen, in a cache
+ *     of their own that survives updates. They are large, they never change
+ *     (a new version of an engine is a new file), and nobody should download
+ *     them again because the app got a new button.
  *   - anything cross-origin (the matchmaking broker): straight to the
  *     network, never cached. Online play needs the network by definition.
  */
@@ -17,6 +21,8 @@
 const VERSION = "__VERSION__";
 const PRECACHE = __PRECACHE__;
 const CACHE = `chess-lab-${VERSION}`;
+const ENGINE_FILES = __ENGINE_FILES__;
+const ENGINE_CACHE = "chess-lab-engines";
 // How long to wait for the network before showing the cached page instead.
 const NAV_TIMEOUT_MS = 3000;
 
@@ -32,12 +38,41 @@ self.addEventListener("activate", (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k.startsWith("chess-lab-") && k !== CACHE).map((k) => caches.delete(k))
+          keys
+            .filter((k) => k.startsWith("chess-lab-") && k !== CACHE && k !== ENGINE_CACHE)
+            .map((k) => caches.delete(k))
         )
       )
+      .then(forgetOldEngines)
       .then(() => self.clients.claim())
   );
 });
+
+/** Drop engine files this version of the app no longer has. */
+async function forgetOldEngines() {
+  if (!(await caches.has(ENGINE_CACHE))) return;
+  const cache = await caches.open(ENGINE_CACHE);
+  const wanted = new Set(ENGINE_FILES.map(scoped));
+  for (const req of await cache.keys()) {
+    if (!wanted.has(req.url.split(/[?#]/)[0])) await cache.delete(req);
+  }
+}
+
+/** An engine file: from its cache, or downloaded and kept. */
+async function engineFile(req) {
+  const hit = await caches.match(req, MATCH);
+  if (hit) return hit;
+  const res = await fetch(req);
+  // Only whole files. Keeping one can fail (no room left); it still plays.
+  if (res.status === 200) {
+    const copy = res.clone();
+    caches
+      .open(ENGINE_CACHE)
+      .then((cache) => cache.put(req, copy))
+      .catch(() => {});
+  }
+  return res;
+}
 
 // The page asks for this when the person taps "Reload" on the update banner.
 // Never automatic: swapping versions under a game in progress would be rude.
@@ -84,6 +119,11 @@ self.addEventListener("fetch", (event) => {
           });
       })
     );
+    return;
+  }
+
+  if (ENGINE_FILES.some((f) => url.href.split(/[?#]/)[0] === scoped(f))) {
+    event.respondWith(engineFile(req));
     return;
   }
 

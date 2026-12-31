@@ -16,6 +16,9 @@ import {
   nextContext,
 } from "./engine.js";
 import LearnMode from "./LearnMode.jsx";
+import EnginePicker from "./engines/EnginePicker.jsx";
+import { LAB, engineById, loadEngineChoice, saveEngineChoice } from "./engines/catalog.js";
+import { openEngine } from "./engines/client.js";
 import { describePlies, goalMet, recordGameWon } from "./fullGames.js";
 import {
   classifyMove,
@@ -109,7 +112,10 @@ const REPLY_PAUSE_MS = SLIDE_MS + 350;
 // stylesheet — keep the two in step.
 const FLIP_MS = 160;
 
-function statusText(status, turn, thinking, playerColor, vsHuman, flagged, ended, online = false) {
+/** "Engine" on its own reads as "the engine" in a sentence; a name stays. */
+const theEngine = (name) => (name === "Engine" ? "the engine" : name);
+
+function statusText(status, turn, thinking, playerColor, vsHuman, flagged, ended, online = false, engineName = "Engine") {
   // Online there is a "you" and an "opponent", not two colours at one desk.
   if (online) {
     if (ended) {
@@ -150,13 +156,13 @@ function statusText(status, turn, thinking, playerColor, vsHuman, flagged, ended
   // no moves left, i.e. the loser.
   if (status === "checkmate") {
     if (vsHuman) return `Checkmate — ${COLOR_NAME[opposite(turn)]} wins!`;
-    return turn !== playerColor ? "Checkmate — you win!" : "Checkmate — the engine wins.";
+    return turn !== playerColor ? "Checkmate — you win!" : `Checkmate — ${theEngine(engineName)} wins.`;
   }
   if (status === "stalemate") return "Stalemate — draw.";
   if (status === "insufficient") return "Draw — neither side has enough material to mate.";
   if (status === "fifty-move") return "Draw — fifty moves with no pawn move or capture.";
   if (status === "repetition") return "Draw — the same position three times.";
-  if (thinking) return "Engine is thinking…";
+  if (thinking) return `${engineName} is thinking…`;
   if (vsHuman) {
     return status === "check"
       ? `Check! ${COLOR_NAME[turn]} to move.`
@@ -164,6 +170,50 @@ function statusText(status, turn, thinking, playerColor, vsHuman, flagged, ended
   }
   if (status === "check") return "Check! Your move.";
   return "Your move.";
+}
+
+/**
+ * What an outside engine says about its move. Not much, usually: a program
+ * tells you what it expects to happen, and Maia how many people would play it.
+ */
+function OutsideThoughts({ telemetry, name }) {
+  const { move, board, line, candidates } = telemetry;
+  const played = moveToString(move, board);
+  const same = (c) => moveToString(c.move, board) === played;
+  return (
+    <>
+      {candidates.length > 0 ? (
+        <>
+          <p className="muted small">What people at this level play here:</p>
+          <ol className="candidates">
+            {candidates.map((c) => (
+              <li key={moveToString(c.move, board)} className={same(c) ? "chosen" : ""}>
+                <span className="cand-move">{moveToString(c.move, board)}</span>
+                <span className="cand-score">{Math.round(c.share * 100)}%</span>
+                {same(c) && <span className="cand-tag">played</span>}
+              </li>
+            ))}
+          </ol>
+          {!candidates.some(same) && <p>This time it chose {played}, a rarer move.</p>}
+        </>
+      ) : (
+        <p>
+          {name} played <strong>{played}</strong>.
+        </p>
+      )}
+      {line.length > 1 && (
+        <p className="engine-plan">
+          <span className="muted small">What it expects:</span>{" "}
+          {explainLine(board, line, move.piece[0], { maxPlies: 5 }).moves.join(" ")}
+        </p>
+      )}
+      {candidates.length === 0 && (
+        <p className="muted small">
+          To see the moves an engine weighed up, and their scores, play the Lab engine.
+        </p>
+      )}
+    </>
+  );
 }
 
 /** Format centipawns as pawns, e.g. +1.25 / −0.40, with mate detection. */
@@ -308,6 +358,14 @@ export default function ChessEngineLab() {
   const [gameCounts, setGameCounts] = useState({});
 
   const workerRef = useRef(null);
+  // Who chooses the opponent's moves: our own engine, or one from the catalog.
+  const [engineId, setEngineId] = useState(loadEngineChoice);
+  const engineIdRef = useRef(engineId);
+  const outsideRef = useRef(null); // the open outside engine, if any
+  const askedRef = useRef(null); // the position it was last asked about
+  // While one downloads: how far along, 0–1 (0 = no telling yet). Else null.
+  const [engineProgress, setEngineProgress] = useState(null);
+  const [engineNote, setEngineNote] = useState(null);
   // When you last moved, so the engine's reply can wait for your piece to land.
   const lastOwnMoveAtRef = useRef(0);
   const depthRef = useRef(depth);
@@ -326,6 +384,8 @@ export default function ChessEngineLab() {
   const yourMovesRef = useRef([]);
 
   const engineColor = opposite(playerColor);
+  const engine = engineById(engineId);
+  const engineName = engineId === LAB ? "Engine" : engine.name;
   // Online is a human opponent who happens to be elsewhere, so it shares the
   // hot-seat path ("no engine") and overrides only where it really differs.
   const online = opponent === "online";
@@ -460,6 +520,10 @@ export default function ChessEngineLab() {
     });
     worker.onmessage = (event) => {
       const msg = event.data;
+      if (msg.type === "coach") {
+        worker.graded?.(msg.coach);
+        return;
+      }
       if (msg.type === "hint") {
         setHintLoading(false);
         setHint(msg.result.move ? msg.result : null);
@@ -488,6 +552,10 @@ export default function ChessEngineLab() {
         setReviewGrades(msg.grades);
         return;
       }
+      worker.landReply(msg);
+    };
+    /** Play the opponent's move, whichever engine chose it. */
+    worker.landReply = (msg) => {
       const result = msg.reply;
       /**
        * Land the engine's move. Called after a short pause (see below), so
@@ -594,6 +662,112 @@ export default function ChessEngineLab() {
     workerRef.current = makeWorker();
     return () => workerRef.current?.terminate();
   }, [makeWorker]);
+
+  /**
+   * Drop whatever is being thought about and start clean. A reply only lands
+   * through the worker it was asked with, so replacing the worker is what
+   * makes an old answer harmless, from an outside engine too.
+   */
+  const freshWorker = () => {
+    workerRef.current?.terminate();
+    workerRef.current = makeWorker();
+    outsideRef.current?.abandon();
+    return workerRef.current;
+  };
+
+  /**
+   * An outside engine that can't play is replaced by ours, and you are told.
+   * The choice stays saved: next time it may well be back.
+   */
+  const giveUpOn = (id, error) => {
+    const { name } = engineById(id);
+    console.warn(`${name}: ${error.message}`);
+    outsideRef.current?.close();
+    outsideRef.current = null;
+    engineIdRef.current = LAB;
+    setEngineId(LAB);
+    setEngineProgress(null);
+    setEngineNote(
+      `${name} couldn't play: ${error.message}. The Lab engine has taken over.` +
+        (navigator.onLine === false ? " You're offline, and it hasn't been downloaded yet." : "")
+    );
+  };
+
+  /** The chosen outside engine, started if it isn't running yet. */
+  const outsideEngine = () => {
+    const id = engineIdRef.current;
+    if (outsideRef.current?.id === id) return outsideRef.current;
+    outsideRef.current?.close();
+    const opened = openEngine(engineById(id), {
+      onProgress: (share) => outsideRef.current === opened && setEngineProgress(share),
+    });
+    outsideRef.current = opened;
+    setEngineProgress(0);
+    opened.ready().then(
+      () => outsideRef.current === opened && setEngineProgress(null),
+      (error) => outsideRef.current === opened && giveUpOn(id, error)
+    );
+    return opened;
+  };
+  useEffect(() => () => outsideRef.current?.close(), []);
+
+  const chooseEngine = (id) => {
+    outsideRef.current?.close();
+    outsideRef.current = null;
+    engineIdRef.current = id;
+    setEngineId(id);
+    saveEngineChoice(id);
+    setEngineNote(null);
+    setEngineProgress(null);
+    // Changed your mind while the last one was thinking, or downloading: the
+    // new one takes over the same question.
+    if (thinking) askOpponent(freshWorker(), askedRef.current);
+    else if (id !== LAB) outsideEngine(); // fetch it now, not at the first move
+  };
+
+  /**
+   * Ask the opponent for a move. `coach` is the grading of your last move,
+   * which is always our own engine's work; the move lands once both are in.
+   */
+  const askOpponent = (worker, asked) => {
+    askedRef.current = asked;
+    const { board, color, ctx, plies, clockMs = null, coach = null } = asked;
+    const level = depthRef.current;
+    const askLab = () =>
+      worker.postMessage({
+        type: "move",
+        board,
+        color,
+        depth: clockMs == null ? level : depthForTime(clockMs, level),
+        ctx,
+        fuzz: FUZZ_BY_DEPTH[level] || 0,
+        coach,
+      });
+    if (engineIdRef.current === LAB) return askLab();
+
+    const engine = engineById(engineIdRef.current);
+    const graded =
+      coach &&
+      new Promise((resolve) => {
+        worker.graded = resolve;
+        worker.postMessage({ type: "coach", coach });
+      });
+    Promise.all([
+      outsideEngine().move({ board, turn: color, ctx, plies, level, clockMs }),
+      graded,
+    ]).then(
+      ([reply, grade]) => {
+        if (workerRef.current !== worker) return; // that game is gone
+        worker.landReply({ reply: { ...reply, by: engine.id }, coach: grade });
+      },
+      (error) => {
+        if (workerRef.current !== worker) return;
+        // Never leave you waiting for an opponent who isn't coming.
+        giveUpOn(engine.id, error);
+        askLab();
+      }
+    );
+  };
 
   // Legal moves for the currently selected piece.
   const targets = useMemo(() => {
@@ -859,15 +1033,12 @@ export default function ChessEngineLab() {
     // search for — the worker stays idle until the post-game review.
     if (vsHuman) return;
     setThinking(true);
-    workerRef.current.postMessage({
-      type: "move",
+    askOpponent(workerRef.current, {
       board: next,
       color: engineColor,
-      depth: timed
-        ? depthForTime(clocks[engineColor], depthRef.current)
-        : depthRef.current,
       ctx: afterCtx,
-      fuzz: FUZZ_BY_DEPTH[depthRef.current] || 0,
+      plies: log,
+      clockMs: timed ? clocks[engineColor] : null,
       // In teacher mode, also grade the move just played: analyze the
       // position it was played *in* (the pre-move board).
       coach: teacherMode
@@ -1054,11 +1225,8 @@ export default function ChessEngineLab() {
   const undo = () => {
     if (past.length === 0) return;
     const prev = past[past.length - 1];
-    if (thinking) {
-      // The engine is still searching a position we're abandoning.
-      workerRef.current?.terminate();
-      workerRef.current = makeWorker();
-    }
+    // The engine is still searching a position we're abandoning.
+    if (thinking) freshWorker();
     setPast((p) => p.slice(0, -1));
     setBoard(prev.board);
     setLastMove(prev.lastMove);
@@ -1104,9 +1272,7 @@ export default function ChessEngineLab() {
     setTimed(nextTimed);
     timedRef.current = nextTimed;
     // A search may be mid-flight; kill the worker so its result never lands.
-    workerRef.current?.terminate();
-    const worker = makeWorker();
-    workerRef.current = worker;
+    const worker = freshWorker();
     const fresh = lessonGame ? lessonGame.board : initialBoard();
     const freshCtx = lessonGame ? lessonGame.ctx : initialContext();
     const toMove = lessonGame ? lessonGame.turn : WHITE; // chess always starts with White to move
@@ -1182,14 +1348,12 @@ export default function ChessEngineLab() {
       // You chose Black, so the engine opens the game as White — or a lesson
       // ended with your move, and the engine answers it.
       setThinking(true);
-      worker.postMessage({
-        type: "move",
+      askOpponent(worker, {
         board: fresh,
         color: toMove,
-        depth: depthRef.current,
         ctx: freshCtx,
-        fuzz: FUZZ_BY_DEPTH[depthRef.current] || 0,
-        coach: null,
+        plies: before,
+        clockMs: nextTimed ? createClocks(controlId)[toMove] : null,
       });
     } else {
       setThinking(false);
@@ -1225,8 +1389,7 @@ export default function ChessEngineLab() {
   const finishGame = (result) => {
     if (thinking) {
       // A search is in flight on a game that no longer exists.
-      workerRef.current?.terminate();
-      workerRef.current = makeWorker();
+      freshWorker();
       setThinking(false);
     }
     setEnded(result);
@@ -2091,9 +2254,9 @@ export default function ChessEngineLab() {
             : `${COLOR_NAME[winner]} wins`
           : winner === playerColor
             ? "You win"
-            : "Engine wins";
+            : `${engineName} wins`;
     return { headline, how, winner };
-  }, [gameOver, ended, flagged, status, turn, vsHuman, playerColor, online]);
+  }, [gameOver, ended, flagged, status, turn, vsHuman, playerColor, online, engineName]);
 
   // Reaching a lesson's goal is remembered, and Learn shows it.
   const lessonGoalMet =
@@ -2528,7 +2691,8 @@ export default function ChessEngineLab() {
         </button>
       </div>
 
-      {mode === "learn" && <LearnMode openLesson={openLesson} onPlayGame={playLessonGame} />}
+      {mode === "learn" && <LearnMode openLesson={openLesson} onPlayGame={playLessonGame}
+          opponentName={engineId === LAB ? "the Lab engine" : engine.name} />}
 
       {mode === "play" && (
       <>
@@ -2542,7 +2706,7 @@ export default function ChessEngineLab() {
                 ? net.code
                   ? "Waiting for your opponent…"
                   : "Start a game, or join one."
-                : statusText(status, turn, thinking, playerColor, vsHuman, flagged, ended, online)}
+                : statusText(status, turn, thinking, playerColor, vsHuman, flagged, ended, online, engineName)}
             {(thinking || settingUp) && <span className="spinner" aria-hidden="true" />}
           </div>
 
@@ -2697,7 +2861,7 @@ export default function ChessEngineLab() {
                     aria-label={`${COLOR_NAME[color]} clock`}
                   >
                     <span className="clock-who">
-                      {color === playerColor ? "You" : "Engine"}
+                      {color === playerColor ? "You" : engineName}
                     </span>
                     <span className="clock-time">{formatClock(ms)}</span>
                   </div>
@@ -3072,7 +3236,9 @@ export default function ChessEngineLab() {
               <label className="strength">
                 <span>
                   Engine strength: <strong>{STRENGTH_LABELS[depth - 1]}</strong>{" "}
-                  <span className="muted">(depth {depth})</span>
+                  <span className="muted">
+                    ({engine.levels ? engine.levels[depth - 1].detail : `depth ${depth}`})
+                  </span>
                 </span>
                 <input
                   type="range"
@@ -3080,9 +3246,17 @@ export default function ChessEngineLab() {
                   max="6"
                   value={depth}
                   onChange={(e) => setDepth(Number(e.target.value))}
-                  aria-label="Engine strength, search depth 1 to 6"
+                  aria-label="Engine strength, 1 to 6"
                 />
               </label>
+            )}
+            {!vsHuman && (
+              <EnginePicker
+                engineId={engineId}
+                onChoose={chooseEngine}
+                progress={engineProgress}
+                note={engineNote}
+              />
             )}
             {/* A takeback would need the other player's consent; online it is
                 simply not offered. */}
@@ -3094,7 +3268,7 @@ export default function ChessEngineLab() {
                 title={
                   vsHuman
                     ? "Take back the last move"
-                    : "Take back your last move and the engine's reply"
+                    : `Take back your last move and ${theEngine(engineName)}'s reply`
                 }
               >
                 Undo move
@@ -3110,7 +3284,9 @@ export default function ChessEngineLab() {
                   title={
                     vsHuman
                       ? "Ask your opponent for a draw"
-                      : "Ask the engine for a draw — it answers from its own evaluation"
+                      : engineId === LAB
+                        ? "Ask the engine for a draw — it answers from its own evaluation"
+                        : `Ask for a draw — the Lab engine judges it on ${engine.name}'s behalf`
                   }
                 >
                   Offer draw
@@ -3822,19 +3998,39 @@ export default function ChessEngineLab() {
             <dl className="stats">
               <div>
                 <dt>Positions examined</dt>
-                <dd>{telemetry ? telemetry.stats.nodes.toLocaleString() : "—"}</dd>
+                <dd>
+                  {(telemetry?.by ? telemetry.nodes : telemetry?.stats.nodes)?.toLocaleString() ?? "—"}
+                </dd>
               </div>
-              <div>
-                <dt>Branches pruned</dt>
-                <dd>{telemetry ? telemetry.stats.pruned.toLocaleString() : "—"}</dd>
-              </div>
-              <div>
-                <dt>Chosen-line score</dt>
-                <dd>{telemetry ? formatScore(telemetry.score) : "—"}</dd>
-              </div>
+              {telemetry?.by ? (
+                <div>
+                  <dt>Time taken</dt>
+                  <dd>{(telemetry.ms / 1000).toFixed(1)} s</dd>
+                </div>
+              ) : (
+                <div>
+                  <dt>Branches pruned</dt>
+                  <dd>{telemetry ? telemetry.stats.pruned.toLocaleString() : "—"}</dd>
+                </div>
+              )}
+              {telemetry?.chance != null ? (
+                <div>
+                  <dt>Its winning chance</dt>
+                  <dd>{Math.round(telemetry.chance * 100)}%</dd>
+                </div>
+              ) : (
+                <div>
+                  <dt>Chosen-line score</dt>
+                  <dd>{telemetry ? formatScore(telemetry.score) : "—"}</dd>
+                </div>
+              )}
               <div>
                 <dt>Depth reached</dt>
-                <dd>{telemetry ? `${telemetry.depth} plies + quiescence` : "—"}</dd>
+                <dd>
+                  {telemetry?.depth
+                    ? `${telemetry.depth} plies${telemetry.by ? "" : " + quiescence"}`
+                    : "—"}
+                </dd>
               </div>
             </dl>
           </section>
@@ -3843,7 +4039,9 @@ export default function ChessEngineLab() {
           {!vsHuman && (
           <section className="panel" aria-label="Why this move">
             <h2>Why this move?</h2>
-            {telemetry && telemetry.candidates.length > 0 ? (
+            {telemetry?.by ? (
+              <OutsideThoughts telemetry={telemetry} name={engineById(telemetry.by).name} />
+            ) : telemetry && telemetry.candidates.length > 0 ? (
               <>
               <ol className="candidates">
                 {telemetry.candidates.slice(0, 3).map((cand, i) => (
@@ -3876,7 +4074,7 @@ export default function ChessEngineLab() {
               <p className="muted">
                 {playerColor === WHITE
                   ? "No moves yet — you're White, go ahead."
-                  : "No moves yet — the engine opens as White."}
+                  : `No moves yet — ${theEngine(engineName)} opens as White.`}
               </p>
             ) : (
               <>
@@ -3971,7 +4169,7 @@ export default function ChessEngineLab() {
       )}
 
       <footer className="lab-footer">
-        <h2>How the engine thinks</h2>
+        <h2>How the Lab engine thinks</h2>
         <dl className="concepts">
           <div>
             <dt>Evaluation</dt>

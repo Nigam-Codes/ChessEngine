@@ -9,7 +9,8 @@ touch screens) sketches arrows on the board, dragging within one square
 highlights it, Shift/Alt/Ctrl pick red/blue/green, and a left click wipes
 the sketch. **Sketched arrows have to be legal chess** — see below. Flipping
 the board animates. Switch to
-**Learn mode** for a course on the rules and hands-on drills across tactics, openings, and endgames.
+**Learn mode** for a course on the rules and hands-on lessons across tactics,
+openings, midgames and endgames, each of which can be played on as a full game.
 At low strength levels the engine also makes human-like mistakes instead of
 just searching shallower. See `PLAN.md` for the full roadmap toward the
 AI-coach feature set.
@@ -17,6 +18,10 @@ After every engine move a telemetry panel shows the position evaluation,
 how many positions were examined, how many branches alpha-beta pruning
 skipped, and the engine's top three candidate moves with their scores, so
 you can compare your instinct against its ranking.
+
+**Play other engines too**: Stockfish, Maia (which plays like a person) and
+five more can take the other side of the board. See
+[Play other engines](#play-other-engines).
 
 **Play anyone online**: create a game, send the link, and whoever opens it
 is your opponent — in any browser, no account. And it **installs on your
@@ -253,15 +258,67 @@ pinned piece, skewer, discovered attack, the queen's double attack,
 removing the defender, back-rank mate, the smothered mate, the Greek Gift
 sacrifice, and en passant as a weapon. **Defense**: saving an attacked
 piece, making luft, refusing a poisoned pawn, and the three cases where
-castling is illegal. **Strategy**: opposite-side castling pawn storms, and
-connecting the rooks. **Opening**: the Italian Game, the Queen's Gambit,
-castling for king safety, and the en-passant rule. **Endgame**: pawn
-escorting, the square rule, the Philidor draw, and the rook mate. Wrong
+castling is illegal. **Midgame**: opposite-side castling pawn storms,
+connecting the rooks, outposts, a rook on the seventh, the rook lift, passed,
+isolated and backward pawns, the minority attack, attacking a pawn chain,
+the king caught in the centre, trading when ahead, and improving your worst
+piece. **Opening**: the Italian Game, the Queen's Gambit and how to decline
+it, the Ruy López, the Scotch, the Vienna Gambit, the London System, the
+Fried Liver, playing against the Sicilian, stopping the four-move mate, and,
+as Black, the Sicilian Dragon, French, Caro-Kann and King's Indian.
+**Endgame**: the ladder, queen and rook mates, pawn escorting, the square
+rule, the opposition, the Lucena and Philidor positions, rooks behind passed
+pawns, the active king, the outside passed pawn, the breakthrough, queen
+against pawn, and the rook's-pawn draw. Wrong
 tries get explained (tempting traps get *specific* explanations), the
 Hint button draws the answer as a green arrow, and scripted replies keep
 the lesson on rails. Drills live in `src/drills.js`, and
 `tests/drills.test.js` replays every one against the engine so the
-scripted moves can never drift out of legality.
+scripted moves can never drift out of legality. The newer lessons are in
+`src/openingLessons.js`, `src/midgameLessons.js` and `src/endgameLessons.js`.
+
+**Play the full game.** Every one of these lessons ends with a button that
+starts a real game against the engine from where the lesson leaves off (or
+from a position with the same idea), with a goal such as "win it" or "hold
+the draw". Reach the goal and the lesson gets a trophy. The starting positions
+were checked with Stockfish, so each goal is a fair one. See
+`src/fullGames.js`.
+
+## Play other engines
+
+The **Opponent** menu under the board swaps in someone else's engine. The
+strength slider works for all of them, in each one's own terms.
+
+| Engine | What it's like | Size | Licence |
+| --- | --- | --- | --- |
+| [Stockfish 19](https://github.com/nmrugg/stockfish.js) (lite) | The strongest there is; can hold back to about 1300 Elo | 1.9 MB | GPL-3.0 |
+| [Maia-3](https://github.com/CSSLab/maia3) (5M) | Learned from people's games, so it errs like a person, from 600 to 2600 | 37 MB | AGPL-3.0 model, MIT wrapper |
+| [Lozza 9](https://github.com/op12no2/lozza) | Strong, in plain JavaScript | 0.6 MB | free to use |
+| [tomitankChess 7](https://github.com/tomitank/tomitankchess) | Strong, in plain JavaScript | 0.4 MB | GPL-3.0 |
+| [GarboChess](https://github.com/glinscott/garbochess-js) | A classic from 2011 | 0.1 MB | BSD-3-Clause |
+| [js-chess-engine](https://github.com/josefjadrny/js-chess-engine) | Small and gentle | 0.1 MB | MIT |
+| [p4wn](https://github.com/douglasbagnall/p4wn) | Tiny and quick | 0.1 MB | public domain |
+
+They run on your device, unmodified, each in its own worker. An engine is
+downloaded the first time you choose it, and works offline from then on. If
+one can't load, the app says so and its own engine takes over.
+
+This app's own engine (the **Lab engine**) still decides what is legal, so a
+foreign engine can suggest a move but can't put anything on the board that
+isn't chess. It also still gives the hints, grades and reviews.
+`src/engines/catalog.js` lists the engines and their levels,
+`src/engines/client.js` talks to them, and `public/engines/` holds their
+files and licence texts.
+
+Left out: **Leela Chess Zero**, whose browser build is slow and needs
+multi-threading headers that GitHub Pages can't send, and
+**Fairy-Stockfish**, which also needs them and is built for chess variants.
+
+**If you publish this app**, know that the GPL and AGPL engines come with
+conditions, mainly passing on their licences and source code, and that the
+GPL is widely held to conflict with the terms of Apple's App Store. To leave
+an engine out, delete its entry in the catalog and its folder in
+`public/engines/`.
 
 ## Habit tracker
 
@@ -365,7 +422,8 @@ freezes while it thinks.
 `npm test` runs the unit suites in `tests/` — the engine (20 legal opening
 moves, Fool's Mate, quiescence, castling, en passant, underpromotion), the
 coach, review, draw rules, premoves, openings, the share card, and the online
-protocol, including hostile and malformed messages from the other device.
+protocol, including hostile and malformed messages from the other device. The
+outside engines are run for real, and every move they suggest has to be legal.
 
 `npm run test:browser` runs the headless-Chromium suites in `tests/browser/`
 against `npm run preview`: every mode, end to end. The online suite starts

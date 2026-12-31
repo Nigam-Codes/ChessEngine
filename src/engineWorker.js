@@ -7,6 +7,7 @@
  *     coach (teacher mode): { board, color, depth, played } — the position
  *     *before* the player's move, so their choice can be graded against
  *     the engine's best in that same position.
+ *   { type: "coach", coach }   grade the player's move, choose nothing
  *   { type: "hint", board, color, depth }
  *
  * Messages out:
@@ -113,11 +114,18 @@ self.onmessage = (event) => {
     return;
   }
 
+  // An outside engine is choosing the move; ours only grades yours.
+  const gradeOnly = msg.type === "coach";
   let coach = null;
   if (msg.coach) {
     coach = gradePly(
       msg.coach.board, msg.coach.color, msg.coach.played, msg.coach.depth, msg.coach.ctx
     );
+  }
+
+  if (gradeOnly) {
+    self.postMessage({ type: "coach", coach });
+    return;
   }
 
   let reply = bestMove(msg.board, msg.color, msg.depth, msg.ctx);
