@@ -16,6 +16,7 @@ import {
   nextContext,
 } from "./engine.js";
 import LearnMode from "./LearnMode.jsx";
+import { describePlies, goalMet, recordGameWon } from "./fullGames.js";
 import {
   classifyMove,
   moveGrade,
@@ -28,7 +29,7 @@ import {
   verdictForLoss,
   PIECE_NAMES,
 } from "./coach.js";
-import { summarize, topMistakes, habitReport, criticalMoments } from "./review.js";
+import { summarize, topMistakes, habitReport, criticalMoments, moveNumberFor } from "./review.js";
 import { targetsForDrag, squareKey } from "./planning.js";
 import { playSound, soundForMove, loadMuted, setMuted, isMuted } from "./sounds.js";
 import { capturedFrom, drawVerdict } from "./material.js";
@@ -262,7 +263,11 @@ export default function ChessEngineLab() {
   const turnStartRef = useRef(null);
   const [startMode, setStartMode] = useState("standard"); // standard|midgame|endgame
   const [startDifficulty, setStartDifficulty] = useState("balanced");
-  const [scenario, setScenario] = useState(null); // { label, target } when random
+  // What a game that didn't start from move one is about: { label, target },
+  // plus `game` when it is a lesson's full game (see fullGames.js).
+  const [scenario, setScenario] = useState(null);
+  // The lesson to open Learn at, when coming back from its full game.
+  const [openLesson, setOpenLesson] = useState(null);
   const [settingUp, setSettingUp] = useState(false);
   // Every ply of this game, captured before the move was applied. This is the
   // input for the post-game coach report (and, later, PGN export).
@@ -325,6 +330,8 @@ export default function ChessEngineLab() {
   // hot-seat path ("no engine") and overrides only where it really differs.
   const online = opponent === "online";
   const vsHuman = opponent !== "engine";
+  // Moves a lesson's full game began with: shown in the record, never judged.
+  const givenPlies = scenario?.game ? scenario.game.plies.length : 0;
   // The side the person at the keyboard may move right now. Against the engine
   // or online that's always your colour; in hot-seat it's whoever is on move.
   const controlledColor = vsHuman && !online ? turn : playerColor;
@@ -809,7 +816,9 @@ export default function ChessEngineLab() {
           // From a random midgame/endgame there is no opening to judge, so
           // push past the opening windows in analyzeMove rather than
           // reporting "brought the queen out early" on move 30.
-          moveNumber: yourMovesRef.current.length + 1 + (scenario ? 50 : 0),
+          // A lesson's game that began with real opening moves keeps count.
+          moveNumber:
+            yourMovesRef.current.length + 1 + (scenario && !scenario.game?.fromMoveOne ? 50 : 0),
           previousMoves: yourMovesRef.current,
           color: playerColor,
         })
@@ -1086,9 +1095,10 @@ export default function ChessEngineLab() {
   /**
    * Start a fresh game with you playing `color`. `nextOpponent` is passed
    * explicitly when switching modes, because the `opponent` state hasn't
-   * re-rendered yet at that point.
+   * re-rendered yet at that point. `lessonGame` starts from a lesson's
+   * position (fullGames.js) instead of the usual one.
    */
-  const newGame = (color, nextOpponent = opponent, nextTimed = timed) => {
+  const newGame = (color, nextOpponent = opponent, nextTimed = timed, lessonGame = null) => {
     const humanOpponent = nextOpponent !== "engine";
     setOpponent(nextOpponent);
     setTimed(nextTimed);
@@ -1097,19 +1107,22 @@ export default function ChessEngineLab() {
     workerRef.current?.terminate();
     const worker = makeWorker();
     workerRef.current = worker;
-    const fresh = initialBoard();
-    const freshCtx = initialContext();
+    const fresh = lessonGame ? lessonGame.board : initialBoard();
+    const freshCtx = lessonGame ? lessonGame.ctx : initialContext();
+    const toMove = lessonGame ? lessonGame.turn : WHITE; // chess always starts with White to move
+    const before = lessonGame ? lessonGame.plies : [];
+    const told = lessonGame ? describePlies(lessonGame) : { history: [], evals: [] };
     setCtx(freshCtx);
     ctxRef.current = freshCtx;
     setPlayerColor(color);
     playerColorRef.current = color;
     setBoard(fresh);
     boardRef.current = fresh;
-    setTurn(WHITE); // chess always starts with White to move
+    setTurn(toMove);
     setSelected(null);
-    setLastMove(null);
-    setHistory([]);
-    setStatus("playing");
+    setLastMove(before.length ? before[before.length - 1].played : null);
+    setHistory(told.history);
+    setStatus(outcomeFor({ board: fresh, turn: toMove, ctx: freshCtx, plyLog: before }));
     setTelemetry(null);
     setCoachReport(null);
     setThreats(null);
@@ -1118,7 +1131,7 @@ export default function ChessEngineLab() {
     setHintLoading(false);
     setPast([]);
     setGameCounts({});
-    setEvalHistory([]);
+    setEvalHistory(told.evals);
     setGradeLog([]);
     setUserArrows([]);
     setUserHighlights([]);
@@ -1134,19 +1147,19 @@ export default function ChessEngineLab() {
     setPendingMove(null);
     setCoachLens(null);
     turnStartRef.current = nextTimed ? Date.now() : null;
-    setPlyLog([]);
+    setPlyLog(before);
     setReviewGrades(null);
     setReviewProgress(null);
     setReviewColor(WHITE);
     drawStartRef.current = null;
-    yourMovesRef.current = [];
+    yourMovesRef.current = before.filter((p) => p.color === color).map((p) => p.played);
     // A random practice position replaces the opening. The generator runs in
     // the worker (the midgame one plays a short opening against itself), so the
     // board arrives via generate-done rather than synchronously here.
     // An online game is always a real game from the opening: a generated
     // position would have to be agreed and sent, and practice is what the
     // other modes are for.
-    if (startMode !== "standard" && nextOpponent !== "online") {
+    if (startMode !== "standard" && nextOpponent !== "online" && !lessonGame) {
       setScenario(null);
       setSettingUp(true);
       setThinking(false);
@@ -1159,15 +1172,20 @@ export default function ChessEngineLab() {
       });
       return;
     }
-    setScenario(null);
+    setScenario(
+      lessonGame
+        ? { label: lessonGame.title, target: lessonGame.goal, game: lessonGame }
+        : null
+    );
 
-    if (color === BLACK && !humanOpponent) {
-      // You chose Black, so the engine opens the game as White.
+    if (color !== toMove && !humanOpponent) {
+      // You chose Black, so the engine opens the game as White — or a lesson
+      // ended with your move, and the engine answers it.
       setThinking(true);
       worker.postMessage({
         type: "move",
         board: fresh,
-        color: WHITE,
+        color: toMove,
         depth: depthRef.current,
         ctx: freshCtx,
         fuzz: FUZZ_BY_DEPTH[depthRef.current] || 0,
@@ -1179,6 +1197,25 @@ export default function ChessEngineLab() {
   };
 
   const reset = () => newGame(playerColor);
+
+  /** A lesson's full game: always against the engine, never on a clock. */
+  const playLessonGame = (game) => {
+    if (!confirmLeaveOnline()) return;
+    setMode("play");
+    setFlipped(false);
+    newGame(game.color, "engine", false, game);
+  };
+
+  const backToLesson = () => {
+    setOpenLesson(scenario.game.lessonId);
+    setMode("learn");
+  };
+
+  /** The other half of a finished game's card: again, on the same terms. */
+  const playAgain = () => {
+    if (online) requestRematch();
+    else newGame(playerColor, opponent, timed, scenario?.game);
+  };
 
   /**
    * End the game without a mate. `controlledColor` is whoever is entitled to
@@ -1617,11 +1654,13 @@ export default function ChessEngineLab() {
 
   /** Batch-grade every ply of the finished game for the per-colour report. */
   const requestReview = () => {
-    if (reviewProgress || plyLog.length === 0) return;
-    setReviewProgress({ done: 0, total: plyLog.length });
+    if (reviewProgress || plyLog.length <= givenPlies) return;
+    setReviewProgress({ done: 0, total: plyLog.length - givenPlies });
     workerRef.current.postMessage({
       type: "review",
       plies: plyLog,
+      // A lesson's own moves were given to you, so they are not graded.
+      from: givenPlies,
       depth: coachDepth,
     });
   };
@@ -1637,13 +1676,22 @@ export default function ChessEngineLab() {
   // Eval bar: 50% is equal; each pawn of advantage shifts it ~5%.
   const whitePct = Math.max(3, Math.min(97, 50 + staticEval / 20));
 
+  // 1 when the game record begins with a black move, else 0.
+  const blackFirst = plyLog.length > 0 && plyLog[0].color === BLACK ? 1 : 0;
+  /** "7 (Nf3)" or "7… (Nf6)": a ply named the way the move list numbers it. */
+  const plyLabel = (ply) => {
+    const color = plyLog[ply]?.color;
+    return `${moveNumberFor(ply, color)}${color === BLACK ? "…" : ""} (${history[ply] || "—"})`;
+  };
+
   // Each cell carries the ply it represents, so clicking it can jump straight
   // to the position that move produced.
   const moveRows = useMemo(() => {
     const rows = [];
-    for (let i = 0; i < history.length; i += 2) {
+    // A practice position may have Black to move; then row one has no White.
+    for (let i = -blackFirst; i < history.length; i += 2) {
       rows.push({
-        n: i / 2 + 1,
+        n: rows.length + 1,
         white: history[i],
         black: history[i + 1],
         whitePly: i,
@@ -1651,7 +1699,7 @@ export default function ChessEngineLab() {
       });
     }
     return rows;
-  }, [history]);
+  }, [history, blackFirst]);
 
   // Turn the raw coach report into display-ready grading.
   const grading = useMemo(() => {
@@ -2047,6 +2095,13 @@ export default function ChessEngineLab() {
     return { headline, how, winner };
   }, [gameOver, ended, flagged, status, turn, vsHuman, playerColor, online]);
 
+  // Reaching a lesson's goal is remembered, and Learn shows it.
+  const lessonGoalMet =
+    !!result && !!scenario?.game && goalMet(scenario.game.aim, result.winner, playerColor);
+  useEffect(() => {
+    if (lessonGoalMet) recordGameWon(scenario.game.lessonId);
+  }, [lessonGoalMet, scenario]);
+
   // Send focus to the card when it opens, so keyboard users land on it and
   // Escape is obviously the way out.
   const cardRef = useRef(null);
@@ -2170,6 +2225,7 @@ export default function ChessEngineLab() {
       opening,
       playerColor,
       vsHuman,
+      from: givenPlies,
     });
     const scale = 2;
     const canvas = document.createElement("canvas");
@@ -2372,9 +2428,9 @@ export default function ChessEngineLab() {
     if (!gameOver) return null;
     return {
       ...summarize(gradeLog),
-      critical: criticalMoments(evalHistory),
+      critical: criticalMoments(evalHistory, 3, givenPlies),
     };
-  }, [gameOver, gradeLog, evalHistory]);
+  }, [gameOver, gradeLog, evalHistory, givenPlies]);
 
   // Post-game coach report (hot-seat): one per colour, built from the batch
   // analysis plus a read-only replay of the habit detector.
@@ -2386,8 +2442,8 @@ export default function ChessEngineLab() {
       mistakes: topMistakes(reviewGrades, color),
       ...habitReport(plyLog, color),
     });
-    return { w: build(WHITE), b: build(BLACK), critical: criticalMoments(evalHistory) };
-  }, [reviewGrades, plyLog, evalHistory]);
+    return { w: build(WHITE), b: build(BLACK), critical: criticalMoments(evalHistory, 3, givenPlies) };
+  }, [reviewGrades, plyLog, evalHistory, givenPlies]);
 
   // Which bad habit needs the most work, for the "Focus" advice line.
   const worstHabit = useMemo(() => {
@@ -2463,13 +2519,16 @@ export default function ChessEngineLab() {
           className={"mode-tab" + (mode === "learn" ? " active" : "")}
           role="tab"
           aria-selected={mode === "learn"}
-          onClick={() => setMode("learn")}
+          onClick={() => {
+            setOpenLesson(null);
+            setMode("learn");
+          }}
         >
           🎓 Learn
         </button>
       </div>
 
-      {mode === "learn" && <LearnMode />}
+      {mode === "learn" && <LearnMode openLesson={openLesson} onPlayGame={playLessonGame} />}
 
       {mode === "play" && (
       <>
@@ -2650,6 +2709,14 @@ export default function ChessEngineLab() {
           {scenario && (
             <p className="scenario" role="status">
               <strong>{scenario.label}</strong> — {scenario.target}
+              {scenario.game && (
+                <>
+                  {" "}
+                  <button className="link-button" onClick={backToLesson}>
+                    Back to the lesson
+                  </button>
+                </>
+              )}
             </p>
           )}
 
@@ -2898,17 +2965,31 @@ export default function ChessEngineLab() {
                   </button>
                   <p className="result-headline">{result.headline}</p>
                   <p className="result-how">{result.how}</p>
+                  {scenario?.game && (
+                    <p className="result-goal">
+                      {lessonGoalMet
+                        ? "🏆 Goal reached. This lesson has its trophy in Learn."
+                        : scenario.game.aim === "draw"
+                          ? "The goal was to hold this. Have another go."
+                          : "The goal was to win this. Have another go."}
+                    </p>
+                  )}
                   <div className="result-actions">
-                    <button className="reset" onClick={() => (online ? requestRematch() : newGame(playerColor))}>
-                      Rematch
+                    <button className="reset" onClick={playAgain}>
+                      {scenario?.game ? "Play it again" : "Rematch"}
                     </button>
+                    {scenario?.game && (
+                      <button className="reset" onClick={backToLesson}>
+                        Back to the lesson
+                      </button>
+                    )}
                     <button
                       className="reset"
                       onClick={() => {
                         setCardOpen(false);
                         requestReview();
                       }}
-                      disabled={!!reviewProgress || plyLog.length === 0}
+                      disabled={!!reviewProgress || plyLog.length <= givenPlies}
                     >
                       Review
                     </button>
@@ -3243,7 +3324,7 @@ export default function ChessEngineLab() {
                   <button
                     className="reset"
                     onClick={requestReview}
-                    disabled={!!reviewProgress || plyLog.length === 0}
+                    disabled={!!reviewProgress || plyLog.length <= givenPlies}
                   >
                     {reviewProgress ? "Analysing…" : "Analyse this game"}
                   </button>
@@ -3368,7 +3449,7 @@ export default function ChessEngineLab() {
                   <button
                     className="reset"
                     onClick={requestReview}
-                    disabled={!!reviewProgress || plyLog.length === 0}
+                    disabled={!!reviewProgress || plyLog.length <= givenPlies}
                   >
                     {reviewProgress ? "Analyzing…" : "Coach the game"}
                   </button>
@@ -3459,7 +3540,7 @@ export default function ChessEngineLab() {
                       <ul className="review-critical">
                         {coachReports.critical.map((s) => (
                           <li key={s.ply}>
-                            Move {Math.floor(s.ply / 2) + 1} ({history[s.ply] || "—"}):{" "}
+                            Move {plyLabel(s.ply)}:{" "}
                             {s.delta > 0 ? "+" : ""}{(s.delta / 100).toFixed(1)} swing
                           </li>
                         ))}
@@ -3563,8 +3644,7 @@ export default function ChessEngineLab() {
                   <ul className="review-critical">
                     {review.critical.map((s) => (
                       <li key={s.ply}>
-                        Move {Math.floor(s.ply / 2) + 1}
-                        {s.ply % 2 === 0 ? "" : "…"} ({history[s.ply] || "—"}):{" "}
+                        Move {plyLabel(s.ply)}:{" "}
                         {s.delta > 0 ? "+" : ""}{(s.delta / 100).toFixed(1)} swing
                       </li>
                     ))}

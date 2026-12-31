@@ -585,6 +585,14 @@ button {
   margin-bottom: 0.9rem;
 }
 
+/* Seventy lessons would push the board off the screen, so the list scrolls.
+   The height cuts a row in half on purpose: it shows there is more below. */
+.drill-list {
+  max-height: 10.4rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .learn-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
@@ -696,7 +704,7 @@ button {
 
 .tag-opening { color: #6ea8fe; }
 .tag-endgame { color: #c792ea; }
-.tag-strategy { color: #4ecdc4; }
+.tag-midgame { color: #4ecdc4; }
 
 .panel-review { border-color: var(--accent); }
 
@@ -1632,6 +1640,26 @@ button {
 
 .tag-rules { color: #f2c14e; }
 .drill-learned { color: #3ecf74; }
+
+/* The full game behind a lesson: quiet until the lesson is finished. */
+.full-game {
+  margin-top: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+
+.full-game h3 { margin: 0 0 0.3rem; font-size: 1rem; }
+.full-game p { margin: 0 0 0.6rem; }
+.full-game p:last-child { margin: 0.6rem 0 0; }
+
+.full-game-ready .full-game-button {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #10131a;
+  font-weight: 700;
+}
+
+.result-goal { margin: 0.4rem 0 0; font-weight: 600; }
 
 /* An illegal move: a rule, not a mistake, so not in the mistake colour. */
 .feedback-rule { border-left: 3px solid #f2c14e; }

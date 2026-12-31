@@ -84,6 +84,7 @@ self.onmessage = (event) => {
   if (msg.type === "review") {
     const grades = [];
     msg.plies.forEach((ply, i) => {
+      if (i < (msg.from || 0)) return;
       const g = gradePly(ply.board, ply.color, ply.played, msg.depth, ply.ctx, msg.budgetMs ?? 300);
       if (g.playedScore != null && g.best) {
         const isBest = sameMove(g.best, ply.played);
@@ -106,7 +107,7 @@ self.onmessage = (event) => {
           depth: g.depth,
         });
       }
-      self.postMessage({ type: "review-progress", done: i + 1, total: msg.plies.length });
+      self.postMessage({ type: "review-progress", done: i + 1 - (msg.from || 0), total: msg.plies.length - (msg.from || 0) });
     });
     self.postMessage({ type: "review-done", grades });
     return;

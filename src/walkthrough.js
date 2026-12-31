@@ -15,6 +15,7 @@
  */
 
 import { applyMove, WHITE } from "./engine.js";
+import { moveNumberFor } from "./review.js";
 import { threatReport, verdictForLoss, describeMove, explainLine, winChance } from "./coach.js";
 
 /** Buckets worth stopping on. "good" and "best" moves teach nothing here. */
@@ -55,7 +56,7 @@ export function buildWalkthrough({
 function step(grade, plyLog, evalHistory) {
   const ply = plyLog[grade.ply];
   const { verdict, bucket } = verdictForLoss(grade);
-  const moveNumber = Math.floor(grade.ply / 2) + 1;
+  const moveNumber = moveNumberFor(grade.ply, grade.color);
   const mover = grade.color;
 
   const base = {

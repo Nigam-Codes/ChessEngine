@@ -39,10 +39,10 @@ main(async () => {
 
   await page.click('.mode-tabs button:has-text("Learn")');
   await page.waitForSelector(".learn");
-  await page.click('[aria-label="Drill categories"] button:has-text("Strategy")');
+  await page.click('[aria-label="Drill categories"] button:has-text("Midgame")');
   const strategy = await page.$$eval('[aria-label="Drills"] button', (e) => e.map((b) => b.innerText));
-  if (strategy.length === 0) throw new Error("the Strategy category is empty");
-  console.log(`PASS: the Strategy category is populated (${strategy.length} drills)`);
+  if (strategy.length === 0) throw new Error("the Midgame category is empty");
+  console.log(`PASS: the Midgame category is populated (${strategy.length} drills)`);
 
   await page.click('[aria-label="Drill categories"] button:has-text("All")');
   await page.click('[aria-label="Drills"] button:has-text("En passant: the rule")');

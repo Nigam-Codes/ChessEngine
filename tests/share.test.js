@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { winProbability, cardModel, CARD_WIDTH, CARD_HEIGHT } from "../src/share.js";
 import { initialBoard, initialContext, WHITE, BLACK } from "../src/engine.js";
+import { playLine } from "../src/fen.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -120,14 +121,20 @@ test("a clean game is not given an invented mistake", () => {
 test("without a review the decisive move falls back to the evaluation swing", () => {
   // No grades, so no search was run — the biggest jump in the eval is the best
   // available answer, and it costs nothing to compute.
-  const model = cardModel({
-    result,
-    evalHistory: [0, 20, -700],
-    plyLog: [ply(WHITE), ply(BLACK)],
-  });
+  // evalHistory[i] is the evaluation *after* ply i, so the drop belongs to Ng5.
+  const { plies } = playLine("e2e4 e7e5 g1f3 b8c6 f3g5");
+  const model = cardModel({ result, evalHistory: [20, 0, 20, 0, -700], plyLog: plies });
+  assert.equal(model.decisive.move, "Ng5");
+  assert.equal(model.decisive.moveNumber, 3);
   assert.ok(model.decisive, "a large swing is still worth naming");
   assert.equal(model.decisive.verdict, "Turning point");
   assert.equal(model.decisive.better, null, "with no analysis it cannot claim a better move");
+});
+
+test("moves a lesson's full game began with are never called decisive", () => {
+  const { plies } = playLine("e2e4 e7e5 g1f3 b8c6 f3g5 d8g5");
+  const evalHistory = [20, 0, 20, 0, -700, -710];
+  assert.equal(cardModel({ result, evalHistory, plyLog: plies, from: 5 }).decisive, null);
 });
 
 test("a game with nothing to say produces a card, not a crash", () => {

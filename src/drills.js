@@ -7,6 +7,11 @@
  * a hint, and optional "traps" — tempting wrong moves that earn a
  * specific explanation of why they fail.
  *
+ * `goal` and `game` are the drill's full game: the same idea in a position
+ * that comes from real play, to win (or hold) against an engine. The drills
+ * themselves are cut down to the pieces that matter, so a game can't start
+ * from them. See fullGames.js.
+ *
  * tests/drills.test.js replays every drill to prove each accepted move
  * and scripted reply is legal, so the tutorials can't drift out of sync
  * with the engine's rules.
@@ -65,6 +70,12 @@ export const DRILLS = [
     ],
     outro:
       "In your games, watch for enemy king and heavy pieces standing a knight's jump apart — the engine's coach will flag forks against you, but finding them for yourself wins games.",
+    goal:
+      "Black has just played ...h6 and missed something. Find the fork, then win the game.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 h7h6",
+      find: "g5f7",
+    },
   },
   {
     id: "pawnfork",
@@ -91,6 +102,12 @@ export const DRILLS = [
       },
     ],
     outro: "Defensively: never park two pieces where a single pawn push hits both.",
+    goal:
+      "You gave up a knight, but one pawn move wins a piece back. Find the fork, then play on with your strong centre.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 b8c6 b1c3 f8c5 f3e5 c6e5",
+      find: "d2d4",
+    },
   },
   {
     id: "pin",
@@ -116,6 +133,12 @@ export const DRILLS = [
       },
     ],
     outro: "Rule of thumb: don't rush to capture a pinned piece — attack it again first.",
+    goal:
+      "The black queen and king are on one diagonal. Pin the queen, win it, and win the game.",
+    game: {
+      moves: "e2e4 d7d5 e4d5 d8d5 b1c3 d5c6",
+      find: "f1b5",
+    },
   },
   {
     id: "skewer",
@@ -142,6 +165,12 @@ export const DRILLS = [
       },
     ],
     outro: "Skewers punish a king and queen sharing a line — in your own games, don't let yours.",
+    goal:
+      "King and queen on one file. Skewer them, then win with your extra material.",
+    game: {
+      fen: "4q3/pp3pp1/1n2k2p/2p5/8/5BP1/PPP2P1P/3R2K1 w - - 0 1",
+      find: "d1e1",
+    },
   },
   {
     id: "discovered",
@@ -169,6 +198,12 @@ export const DRILLS = [
     ],
     outro:
       "Whenever two of your pieces share a line with something valuable beyond them, ask what the front piece could do *elsewhere*.",
+    goal:
+      "Your queen looks at the king through your own knight. Move the knight where it hurts most, then win the game.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 g8f6 f3e5 f6e4 d1e2 e4f6",
+      find: "e5c6",
+    },
   },
   {
     id: "doubleattack",
@@ -197,6 +232,12 @@ export const DRILLS = [
     ],
     outro:
       "Defensive habit: keep your pieces defended. An undefended piece plus any check is a double attack waiting to happen.",
+    goal:
+      "Black held on to the gambit pawn for too long. Find the queen move that punishes it, then win the game.",
+    game: {
+      moves: "d2d4 d7d5 c2c4 d5c4 e2e3 b7b5 a2a4 c7c6 a4b5 c6b5",
+      find: "d1f3",
+    },
   },
   {
     id: "removedefender",
@@ -230,6 +271,12 @@ export const DRILLS = [
       },
     ],
     outro: "Every tactic has a defender-shaped weakness — count the guards, then subtract one.",
+    goal:
+      "One black piece protects e5. Take it, win the pawn, and make the extra pawn count.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 e8g8",
+      find: "a4c6",
+    },
   },
   {
     id: "backrank",
@@ -250,6 +297,12 @@ export const DRILLS = [
     outro:
       "Defensive habit: before your rooks leave the back rank, give your king an escape square (a pawn nudge like h3).",
     endsInMate: true,
+    goal:
+      "A famous position (Adams–Torre, 1920). Black's queen guards e8, and the back rank is weak. Attack the queen where it can't take back.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 d7d6 d2d4 e5d4 d1d4 b8c6 f1b5 c8d7 b5c6 d7c6 b1c3 g8f6 e1g1 f8e7 c3d5 c6d5 e4d5 e8g8 c1g5 c7c6 c2c4 c6d5 c4d5 f8e8 f1e1 a7a5 e1e2 a8c8 a1e1 d8d7 g5f6 e7f6",
+      find: "d4g4",
+    },
   },
   {
     id: "smothered",
@@ -271,6 +324,12 @@ export const DRILLS = [
     outro:
       "A cramped king is a fragile king — as the defender, keep at least one flight square open.",
     endsInMate: true,
+    goal:
+      "The same mate, in a full position. Start with the knight check.",
+    game: {
+      fen: "2r4k/pb4pp/1p6/2p3N1/2Q5/2P5/Pq3PPP/5RK1 w - - 0 1",
+      find: "g5f7",
+    },
   },
   {
     id: "defend",
@@ -304,6 +363,12 @@ export const DRILLS = [
       },
     ],
     outro: "Panic moves lose pieces; a calm scan of the five defences rarely does.",
+    goal:
+      "Your knight is attacked. Save it, keep your king safe, and play the game out.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6",
+      find: "e5f3",
+    },
   },
   {
     id: "luft",
@@ -338,6 +403,13 @@ export const DRILLS = [
     ],
     outro:
       "Whole games are lost to the back rank. Once your rooks drift away from it, spend one quiet move on luft.",
+    goal:
+      "The c5-pawn looks free, but look at your back rank first. The position is equal: hold the draw, or win if you can.",
+    game: {
+      fen: "3r2k1/1R3ppp/p7/2p1n3/2P5/P3B3/5PPP/6K1 w - - 0 1",
+      avoid: "e3c5",
+      aim: "draw",
+    },
   },
   {
     id: "poisoned",
@@ -363,6 +435,12 @@ export const DRILLS = [
       },
     ],
     outro: "A capture is only safe when your attackers outnumber — and out-cheap — the defenders.",
+    goal:
+      "The d5-pawn looks free because the knight on f6 is pinned. It isn't. Leave it, develop, and win the normal way.",
+    game: {
+      moves: "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 b8d7 c4d5 e6d5",
+      avoid: "c3d5",
+    },
   },
   {
     id: "italian",
@@ -398,6 +476,11 @@ export const DRILLS = [
     ],
     outro:
       "Typical plans from here: castle short, play c3 and d4 for a big center, and watch for tactics on f7.",
+    goal:
+      "Castle short, prepare d4 with c3, and keep an eye on f7.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5",
+    },
   },
   {
     id: "queensgambit",
@@ -433,6 +516,12 @@ export const DRILLS = [
     ],
     outro:
       "The lesson generalizes: center pawns are worth more than side pawns, and 'free' pawns often cost the center.",
+    goal:
+      "Take your pawn back with the bishop, castle, and use your strong centre.",
+    game: {
+      moves: "d2d4 d7d5 c2c4 d5c4 e2e3 g8f6",
+      find: "f1c4",
+    },
   },
   {
     id: "castle-safety",
@@ -472,6 +561,12 @@ export const DRILLS = [
     ],
     outro:
       "Rule of thumb: castle within the first ten moves unless you have a concrete reason not to. A king in the centre is the single most common cause of a lost opening.",
+    goal:
+      "Get your king to safety first. Then build up with Re1, h3 and d4.",
+    game: {
+      moves: "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6",
+      find: "e1g1",
+    },
   },
   {
     id: "castle-illegal",
@@ -520,6 +615,12 @@ export const DRILLS = [
     ],
     outro:
       "The three restrictions in one line: not out of check, not through check, not into check. The square the *rook* crosses doesn't matter — only the king's path.",
+    goal:
+      "The bishop on c5 covers g1, so you can't castle. Trade it off, castle, and play on.",
+    game: {
+      moves: "e2e4 e7e5 f2f4 f8c5 g1f3 d7d6 b1c3 g8f6 f1c4 b8c6 d2d3 c8g4",
+      find: "c3a4",
+    },
   },
   {
     id: "greek-gift",
@@ -565,11 +666,17 @@ export const DRILLS = [
     ],
     outro:
       "The pattern needs three things: a bishop aimed at h7, a knight ready for g5, and a queen that can reach the h-file. Defensively — that's exactly what to look for before you weaken your own castled position.",
+    goal:
+      "Everything is in place for the Greek Gift. Sacrifice, and hunt the king down.",
+    game: {
+      moves: "e2e4 e7e6 d2d4 d7d5 b1c3 f8b4 e4e5 g8e7 g1f3 e8g8 f1d3 c7c5",
+      find: "d3h7",
+    },
   },
   {
     id: "opposite-castling",
     title: "Opposite-side castling: storm the king",
-    tactic: "Strategy",
+    tactic: "Midgame",
     intro:
       "You castled queenside, Black castled kingside. When the kings live on opposite wings, the game becomes a race: push the pawns in front of the *enemy* king, because they no longer shelter yours.",
     position: pos({
@@ -605,11 +712,16 @@ export const DRILLS = [
     ],
     outro:
       "Same-side castling? Do the opposite — keep your pawns home and manoeuvre pieces. The pawns in front of your own king are armour, not ammunition.",
+    goal:
+      "You castled long, Black castled short. Throw the g- and h-pawns forward and get there first.",
+    game: {
+      moves: "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7 f2f3 e8g8 d1d2 b8c6 e1c1 c6d4 e3d4 c8e6",
+    },
   },
   {
     id: "connect-rooks",
     title: "Castling connects the rooks",
-    tactic: "Strategy",
+    tactic: "Midgame",
     intro:
       "Development isn't finished when the minor pieces are out — it's finished when the rooks can see each other. Castling is the move that does it, because it tucks the king aside and lets the rooks defend one another along the back rank.",
     position: pos({
@@ -638,6 +750,12 @@ export const DRILLS = [
     ],
     outro:
       "Checklist for a finished opening: pawns in the centre, minor pieces out, king castled, rooks connected and pointing at open files.",
+    goal:
+      "Castle, move your queen off the back rank, and put your connected rooks on the open files.",
+    game: {
+      moves: "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 b8d7 f1d3 d5c4 d3c4 c7c5",
+      find: "e1g1",
+    },
   },
   {
     id: "en-passant-rule",
@@ -668,6 +786,12 @@ export const DRILLS = [
     ],
     outro:
       "Three conditions: your pawn is on its fifth rank, an enemy pawn beside it has just double-stepped, and you capture *immediately*. Wait a move and the right is gone forever.",
+    goal:
+      "Black just pushed two squares past your pawn. Take it en passant now, or never. Then play the game.",
+    game: {
+      moves: "e2e4 e7e6 e4e5 d7d5",
+      find: "e5d6",
+    },
   },
   {
     id: "en-passant-tactic",
@@ -700,6 +824,12 @@ export const DRILLS = [
     ],
     outro:
       "Whenever an enemy pawn double-steps past yours, stop and ask what the capture would open. Often the file it exposes is worth more than the pawn.",
+    goal:
+      "Black wants to close the kingside with ...f5. Don't allow it, and keep the pressure on e6.",
+    game: {
+      moves: "e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 g8e7 f1d3 e7g6 e1g1 f8e7 f1e1 e8g8 b1d2 f7f5",
+      find: "e5f6",
+    },
   },
   {
     id: "keysquares",
@@ -735,6 +865,11 @@ export const DRILLS = [
     ],
     outro:
       "Rule to remember: in king-and-pawn endings, the king leads and the pawn follows — not the other way around.",
+    goal:
+      "King and pawn against king. Keep your king in front and queen the pawn. Careful: some moves throw the win away.",
+    game: {
+      fen: "8/3k4/8/3K4/8/3P4/8/8 w - - 0 1",
+    },
   },
   {
     id: "square",
@@ -775,6 +910,8 @@ export const DRILLS = [
     ],
     outro:
       "The square rule works both ways — use it to know when your pawn queens, and when your king must run back.",
+    goal:
+      "Work out whether the king can catch your pawn, then queen it and finish with a mate.",
   },
   {
     id: "philidor",
@@ -803,6 +940,12 @@ export const DRILLS = [
     ],
     outro:
       "The full method: keep your rook on your third rank while the pawn waits, and the instant it advances, switch to endless checks from behind.",
+    goal:
+      "A pawn down in a rook ending. Keep your rook on the third rank until the pawn advances, and hold the draw.",
+    game: {
+      fen: "8/8/8/4k3/4p3/R7/7r/4K3 w - - 0 1",
+      aim: "draw",
+    },
   },
   {
     id: "rookroller",
@@ -824,5 +967,10 @@ export const DRILLS = [
     outro:
       "The method in full: use the rook to fence the king onto the edge, walk your own king up for the shoulder block, then mate.",
     endsInMate: true,
+    goal:
+      "Mate with king and rook, from the middle of the board and without help.",
+    game: {
+      fen: "8/8/8/4k3/8/8/8/R3K3 w - - 0 1",
+    },
   },
 ];

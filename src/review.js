@@ -12,9 +12,16 @@
  * where `loss` is centipawns given up, already from the mover's perspective.
  */
 
-import { applyMove } from "./engine.js";
+import { applyMove, BLACK } from "./engine.js";
 import { verdictForLoss, accuracyOf } from "./coach.js";
 import { HABITS, analyzeMove } from "./habits.js";
+
+/**
+ * The move number a ply belongs to, as a score sheet would number it. The
+ * mover's colour matters because a practice position can begin with Black to
+ * move, and then White's first move is already move two.
+ */
+export const moveNumberFor = (ply, color) => Math.floor((color === BLACK ? ply : ply + 1) / 2) + 1;
 
 const EMPTY_COUNTS = { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
 
@@ -47,7 +54,7 @@ export function summarize(grades, color = null) {
  */
 export function topMistakes(grades, color = null, n = 3) {
   return (color ? grades.filter((g) => g.color === color) : grades)
-    .map((g) => ({ ...g, ...verdictForLoss(g), moveNumber: Math.floor(g.ply / 2) + 1 }))
+    .map((g) => ({ ...g, ...verdictForLoss(g), moveNumber: moveNumberFor(g.ply, g.color) }))
     .filter((g) => g.bucket === "inaccuracy" || g.bucket === "mistake" || g.bucket === "blunder")
     // Worst by winning chance lost — what the move actually cost the game.
     .sort((a, b) => b.wpLoss - a.wpLoss)
@@ -93,9 +100,9 @@ export function habitReport(plyLog, color) {
  * Where the evaluation moved most sharply — the moments a game turned.
  * `evalHistory` is the static evaluation after each ply, in centipawns.
  */
-export function criticalMoments(evalHistory, n = 3) {
+export function criticalMoments(evalHistory, n = 3, from = 0) {
   const swings = [];
-  for (let i = 1; i < evalHistory.length; i++) {
+  for (let i = Math.max(1, from); i < evalHistory.length; i++) {
     swings.push({ ply: i, delta: evalHistory[i] - evalHistory[i - 1] });
   }
   return swings

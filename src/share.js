@@ -13,7 +13,7 @@
  */
 
 import { verdictForLoss, winProbability } from "./coach.js";
-import { criticalMoments, summarize } from "./review.js";
+import { criticalMoments, moveNumberFor, summarize } from "./review.js";
 import { moveToString } from "./engine.js";
 
 export const CARD_WIDTH = 1200;
@@ -46,6 +46,8 @@ export function cardModel({
   opening = null,
   playerColor = "w",
   vsHuman = false,
+  // Plies the game was started with, which nobody at this board chose.
+  from = 0,
 }) {
   const curve = evalHistory.map(winProbability);
 
@@ -56,7 +58,7 @@ export function cardModel({
     moves: Math.ceil(plyLog.length / 2),
     curve,
     accuracy: accuracyFor(grades, playerColor, vsHuman),
-    decisive: decisiveMove(evalHistory, plyLog, grades),
+    decisive: decisiveMove(evalHistory, plyLog, grades, from),
     advice: adviceFrom(grades, plyLog, playerColor, vsHuman),
   };
 }
@@ -77,7 +79,7 @@ function accuracyFor(grades, playerColor, vsHuman) {
  * swing in the evaluation, which `criticalMoments` already finds and which
  * needs no search at all.
  */
-function decisiveMove(evalHistory, plyLog, grades) {
+function decisiveMove(evalHistory, plyLog, grades, from) {
   if (grades && grades.length) {
     const graded = grades.map((g) => ({ ...g, ...verdictForLoss(g) }));
     const worst = graded.reduce((a, b) => (b.wpLoss > a.wpLoss ? b : a));
@@ -85,7 +87,7 @@ function decisiveMove(evalHistory, plyLog, grades) {
       return {
         move: worst.playedStr,
         better: worst.bestStr,
-        moveNumber: Math.floor(worst.ply / 2) + 1,
+        moveNumber: moveNumberFor(worst.ply, worst.color),
         color: worst.color,
         verdict: worst.verdict,
         loss: worst.loss,
@@ -94,14 +96,14 @@ function decisiveMove(evalHistory, plyLog, grades) {
     return null; // nobody blundered; saying otherwise would be inventing one
   }
 
-  const [biggest] = criticalMoments(evalHistory, 1);
+  const [biggest] = criticalMoments(evalHistory, 1, from);
   if (!biggest) return null;
-  const ply = plyLog[biggest.ply - 1];
+  const ply = plyLog[biggest.ply];
   if (!ply) return null;
   return {
     move: moveToString(ply.played, ply.board),
     better: null,
-    moveNumber: Math.floor((biggest.ply - 1) / 2) + 1,
+    moveNumber: moveNumberFor(biggest.ply, ply.color),
     color: ply.color,
     verdict: "Turning point",
     loss: Math.abs(biggest.delta),

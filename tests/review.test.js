@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { initialBoard, applyMove } from "../src/engine.js";
-import { summarize, topMistakes, habitReport, criticalMoments } from "../src/review.js";
+import { summarize, topMistakes, habitReport, criticalMoments, moveNumberFor } from "../src/review.js";
 import { loadHabitStats, emptyStats } from "../src/habits.js";
 import { WHITE, BLACK } from "../src/engine.js";
 
@@ -127,6 +127,12 @@ test("habitReport replays a colour's plies and never writes to storage", () => {
   // Reviewing is read-only: the personal profile is untouched.
   assert.deepEqual(loadHabitStats(), before);
   assert.deepEqual(before, emptyStats(), "no storage in node, so stats stay empty");
+});
+
+test("moves are numbered like a score sheet, whoever moved first", () => {
+  assert.deepEqual([[0, WHITE], [1, BLACK], [2, WHITE], [3, BLACK]].map((a) => moveNumberFor(...a)), [1, 1, 2, 2]);
+  // A practice position with Black to move: 1… then 2, 2….
+  assert.deepEqual([[0, BLACK], [1, WHITE], [2, BLACK], [3, WHITE]].map((a) => moveNumberFor(...a)), [1, 2, 2, 3]);
 });
 
 test("criticalMoments finds the sharpest swings, largest first", () => {

@@ -6,6 +6,10 @@ import {
 import { GLYPHS } from "./MiniBoard.jsx";
 import ArrowLayer from "./Arrows.jsx";
 import { DRILLS } from "./drills.js";
+import { OPENING_LESSONS } from "./openingLessons.js";
+import { MIDGAME_LESSONS } from "./midgameLessons.js";
+import { ENDGAME_LESSONS } from "./endgameLessons.js";
+import { fullGame, loadGamesWon } from "./fullGames.js";
 import { RULES_LESSONS, RULES_PATH, RULES_AT_A_GLANCE } from "./rulesLessons.js";
 import { whyIllegal, whyStuck } from "./whyNot.js";
 import {
@@ -23,9 +27,13 @@ import {
  * replies, and every step explains what just happened. Wrong tries get
  * feedback instead of a lost game.
  *
- * Built-in drills are played as White. "Your mistakes" are positions from
- * your own games, played as whichever side you were — so a drill may set
- * `color`, and the board turns to match.
+ * Most lessons are played as White, some openings as Black, and "Your
+ * mistakes" as whichever side you were — so a drill may set `color`, and the
+ * board turns to match.
+ *
+ * Every lesson outside the Rules course also has a full game: `onPlayGame`
+ * hands it to the main board, and `openLesson` is how the game sends you back
+ * to the lesson it came from.
  *
  * "Rules" is a course rather than a set of puzzles: lessons in a fixed order,
  * where a step may bring its own position or ask a question instead of
@@ -34,13 +42,13 @@ import {
  */
 const RULES = "Rules";
 const MISTAKES = "Your mistakes";
-const CATEGORIES = ["All", RULES, "Offense", "Defense", "Strategy", "Opening", "Endgame", MISTAKES];
+const CATEGORIES = ["All", RULES, "Opening", "Midgame", "Endgame", "Offense", "Defense", MISTAKES];
 const TAG_CLASS = {
   [RULES]: "tag-rules",
   Offense: "tag-offense",
   Defense: "tag-defense",
-  Strategy: "tag-strategy",
   Opening: "tag-opening",
+  Midgame: "tag-midgame",
   Endgame: "tag-endgame",
   [MISTAKES]: "tag-mistakes",
 };
@@ -63,9 +71,9 @@ function saveLearned(ids) {
   }
 }
 
-export default function LearnMode() {
-  const [category, setCategory] = useState("All");
-  const [drillIndex, setDrillIndex] = useState(0);
+const BUILT_IN = [...RULES_LESSONS, ...DRILLS, ...OPENING_LESSONS, ...MIDGAME_LESSONS, ...ENDGAME_LESSONS];
+
+export default function LearnMode({ openLesson = null, onPlayGame, opponentName = "the engine" }) {
   // Your saved mistakes, read once when Learn opens and kept in step with
   // storage as you practise them.
   const [mistakes, setMistakes] = useState(loadMistakes);
@@ -79,7 +87,12 @@ export default function LearnMode() {
     return order.filter((id) => byId.has(id)).map((id) => mistakeToDrill(byId.get(id), now));
   }, [mistakes, order, now]);
   const dueCount = useMemo(() => dueMistakes(mistakes, now).length, [mistakes, now]);
-  const DRILLS_ALL = useMemo(() => [...RULES_LESSONS, ...DRILLS, ...mistakeDrills], [mistakeDrills]);
+  const DRILLS_ALL = useMemo(() => [...BUILT_IN, ...mistakeDrills], [mistakeDrills]);
+  // Coming back from a full game opens its lesson, in its own category.
+  const [drillIndex, setDrillIndex] = useState(() =>
+    Math.max(0, DRILLS_ALL.findIndex((d) => d.id === openLesson))
+  );
+  const [category, setCategory] = useState(() => (openLesson ? DRILLS_ALL[drillIndex].tactic : "All"));
   const drill = DRILLS_ALL[drillIndex] || DRILLS_ALL[0];
   // The side you play in this drill.
   const side = drill.color || WHITE;
@@ -102,6 +115,8 @@ export default function LearnMode() {
   const [tried, setTried] = useState([]); // wrong choices for this question
   const [slips, setSlips] = useState([]); // questions not right first time
   const [learned, setLearned] = useState(loadLearned);
+  const [gamesWon] = useState(loadGamesWon);
+  const game = useMemo(() => fullGame(drill), [drill]);
   const continueRef = useRef(null);
   useEffect(() => {
     // Keep keyboard users in place without yanking a phone's page around.
@@ -220,7 +235,7 @@ export default function LearnMode() {
           tone: "bad",
           text: trap
             ? trap.text
-            : step.miss || "Not quite — that lets the chance slip. Look again, or press Hint.",
+            : step.miss || drill.miss || "Not quite — that lets the chance slip. Look again, or press Hint.",
         });
         setSelected(null);
         return;
@@ -302,15 +317,23 @@ export default function LearnMode() {
     loadDrill((next || list[0]).index);
   };
   const isLesson = drill.tactic === RULES;
+  /** "Endgame: the ladder mate" needs no "Endgame:" inside Endgame. */
+  const shortTitle = (title) => {
+    if (!title.startsWith(`${category}: `)) return title;
+    const rest = title.slice(category.length + 2);
+    return rest[0].toUpperCase() + rest.slice(1);
+  };
 
-  // On a phone the lists are single rows that scroll sideways. Keep the
-  // current one in view by moving the row itself, never the page.
+  // The list scrolls inside itself: sideways as a single row on a phone, up
+  // and down on a wider screen. Keep the current one in view by moving the
+  // list, never the page.
   const navRef = useRef(null);
   useEffect(() => {
     const row = navRef.current;
     const chip = row && row.querySelector(".chip-active");
-    if (!chip || row.scrollWidth <= row.clientWidth) return;
+    if (!chip) return;
     row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
+    row.scrollTop = chip.offsetTop - row.offsetTop - (row.clientHeight - chip.offsetHeight) / 2;
   }, [drillIndex, category]);
 
   return (
@@ -333,7 +356,7 @@ export default function LearnMode() {
           every mistake and blunder the coach finds lands here, to practise until it sticks.
         </p>
       )}
-      <div className="drill-nav" role="tablist" aria-label="Drills" ref={navRef}>
+      <div className="drill-nav drill-list" role="tablist" aria-label="Drills" ref={navRef}>
         {visible.map(({ drill: d, index: i }, n) => (
           <button
             key={d.id}
@@ -342,8 +365,9 @@ export default function LearnMode() {
             role="tab"
             aria-selected={i === drillIndex}
           >
-            {n + 1}. {d.title}
+            {n + 1}. {shortTitle(d.title)}
             {learned.has(d.id) && <span className="drill-learned" title="Finished"> ✓</span>}
+            {gamesWon.has(d.id) && <span title="Full game: goal reached"> 🏆</span>}
           </button>
         ))}
       </div>
@@ -501,6 +525,24 @@ export default function LearnMode() {
                 {category === RULES ? "Next lesson →" : "Next drill →"}
               </button>
             </div>
+
+            {game && (
+              // Always there, for anyone who knows the idea already; it lights
+              // up once the lesson is done, because it is what comes next.
+              <div className={"full-game" + (done ? " full-game-ready" : "")}>
+                <h3>Now play it for real</h3>
+                <p className="muted small">{game.goal}</p>
+                <button className="reset full-game-button" onClick={() => onPlayGame(game)}>
+                  ♟ Play the full game
+                </button>
+                <p className="muted small">
+                  You play {side === WHITE ? "White" : "Black"} against {opponentName}, at the
+                  strength set in Play.
+                  {game.aim === "draw" && " A draw counts as a success."}
+                  {gamesWon.has(drill.id) && " 🏆 You've done this one."}
+                </p>
+              </div>
+            )}
           </section>
 
           {(category === RULES || isLesson) && !(drill.quiz && !done) && (
@@ -524,10 +566,12 @@ export default function LearnMode() {
               tactic yourself. Wrong tries are explained, not punished; if a
               move isn't allowed, you're told which rule is in the way. New
               to chess? Start with <strong>Rules</strong> and take the
-              lessons in order. The Hint button draws the answer as a green arrow. Built-in
-              drills are played as White; your own mistakes as the side you
-              were, and they come back on a schedule — sooner when you miss
-              them, later when you get them right.
+              lessons in order. The Hint button draws the answer as a green arrow.
+              <strong> Play the full game</strong> takes the idea to the main
+              board, from a position where it matters, against an engine that
+              fights back. Your own mistakes are played as the side you were,
+              and they come back on a schedule — sooner when you miss them,
+              later when you get them right.
             </p>
           </section>
         </aside>
