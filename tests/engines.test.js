@@ -8,9 +8,8 @@
  * tests/browser/engines.mjs. Run with: npm test
  */
 import assert from "node:assert/strict";
-import { Worker } from "node:worker_threads";
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fakeWorker } from "./fakeWorker.js";
 import { legalMoves, applyMove, nextContext, opposite, getGameStatus } from "../src/engine.js";
 import { fromFen, playLine, startPosition } from "../src/fen.js";
 import { openEngine, parseInfo } from "../src/engines/client.js";
@@ -22,37 +21,6 @@ async function test(name, fn) {
   await fn();
   passed++;
   console.log(`  ✓ ${name}`);
-}
-
-/**
- * A classic worker script in a real thread, with the few browser globals it
- * expects. `process` is hidden because some engines take it to mean Node, and
- * would talk to the terminal instead of to us.
- */
-function fakeWorker(folder, script) {
-  const dir = fileURLToPath(new URL(`../public/engines/${folder}/`, import.meta.url));
-  const thread = new Worker(
-    `const { parentPort } = require("node:worker_threads");
-     const { runInThisContext } = require("node:vm");
-     const { readFileSync } = require("node:fs");
-     globalThis.self = globalThis;
-     globalThis.WorkerGlobalScope = class {};
-     globalThis.process = undefined;
-     globalThis.console = { log() {}, error() {}, warn() {} };
-     globalThis.postMessage = (data) => parentPort.postMessage(data);
-     globalThis.importScripts = (...files) =>
-       files.forEach((f) => runInThisContext(readFileSync(${JSON.stringify(dir)} + f, "utf8"), f));
-     importScripts(${JSON.stringify(script)});
-     parentPort.on("message", (data) => globalThis.onmessage({ data }));`,
-    { eval: true }
-  );
-  const outside = {
-    postMessage: (data) => thread.postMessage(data),
-    terminate: () => thread.terminate(),
-  };
-  thread.on("message", (data) => outside.onmessage?.({ data }));
-  thread.on("error", (error) => outside.onerror?.({ message: String(error) }));
-  return outside;
 }
 
 /** js-chess-engine's worker is one of our modules; give it a `self`. */
@@ -161,6 +129,24 @@ const report = await Promise.all(
   })
 );
 for (const line of report.flat()) await test(line, () => {});
+
+await test("a game record that doesn't lead to the board is not passed on", async () => {
+  // What an Undo that forgot half a move used to produce: 1. e4, taken back,
+  // then 1. d4, with both still on record.
+  const e4 = playLine("e2e4");
+  const d4 = playLine("d2d4");
+  let heard = null;
+  const spy = () => {
+    const w = { terminate() {}, postMessage: (q) => { heard = q; setTimeout(() => w.onmessage({ data: { move: "d7d5" } }), 0); } };
+    return w;
+  };
+  const engine = openEngine({ ...engineById("p4wn"), start: spy });
+  await engine.move({ ...d4, plies: [...e4.plies, ...d4.plies], level: 1 });
+  assert.deepEqual(heard.moves, ["d2d4"]);
+  const both = playLine("e2e4 e7e5 g1f3");
+  await engine.move({ ...both, level: 1 });
+  assert.deepEqual(heard.moves, ["e2e4", "e7e5", "g1f3"], "a true record is passed on whole");
+});
 
 await test("with little time left, an engine answers quickly", async () => {
   for (const id of ["lozza", "p4wn"]) {

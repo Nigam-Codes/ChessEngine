@@ -1,6 +1,21 @@
 import React from "react";
 import { ENGINES, LAB, engineById, licenceUrl } from "./catalog.js";
 
+/** A line that says an engine is on its way, with a bar once there is a size. */
+export function Loading({ name, progress }) {
+  if (progress == null) return null;
+  return (
+    <p className="engine-loading small" role="status">
+      Getting {name} ready…{" "}
+      {progress > 0 && (
+        <progress max="1" value={progress} aria-label="Downloaded">
+          {Math.round(progress * 100)}%
+        </progress>
+      )}
+    </p>
+  );
+}
+
 /**
  * Who you are playing: a menu, a line about the one you chose, and, folded
  * away, who made every engine and on what terms. The credits are not only
@@ -23,18 +38,9 @@ export default function EnginePicker({ engineId, onChoose, progress, note }) {
       </label>
       <p className="muted small">
         {engine.about}
-        {engine.id !== LAB && " Hints, grades and reviews still come from the Lab engine."}
+        {engine.id !== LAB && " Who teaches you is a separate choice, under Teacher mode."}
       </p>
-      {progress != null && (
-        <p className="engine-loading small" role="status">
-          Getting {engine.name} ready…{" "}
-          {progress > 0 && (
-            <progress max="1" value={progress} aria-label="Downloaded">
-              {Math.round(progress * 100)}%
-            </progress>
-          )}
-        </p>
-      )}
+      <Loading name={engine.name} progress={progress} />
       {note && (
         <p className="engine-note small" role="alert">
           {note}

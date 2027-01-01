@@ -13,7 +13,7 @@
  */
 
 import { WHITE, BLACK, applyMove, moveToString } from "./engine.js";
-import { explainLine, describeMove, PIECE_NAMES } from "./coach.js";
+import { explainMistake, describeMove, PIECE_NAMES } from "./coach.js";
 import { positionKey } from "./rules.js";
 
 const STORAGE_KEY = "chess-lab-mistakes-v1";
@@ -38,10 +38,12 @@ const slim = (m) => ({ from: sq(m.fromR, m.fromC), to: sq(m.toR, m.toC), promoti
 export function mistakeFrom({ board, ctx, color, played, best, goodMoves = [], playedLine = [], verdict, wpLoss }, now = Date.now()) {
   const after = applyMove(board, played);
   const story = playedLine.length
-    ? explainLine(after, playedLine, color, { extraCaptures: played.captured ? [played.captured] : [] })
+    ? explainMistake(after, playedLine, color, { extraCaptures: played.captured ? [played.captured] : [] })
     : null;
   const opponent = color === WHITE ? "Black" : "White";
-  const why = story
+  const why = story?.later
+    ? `It catches up with you a few moves later: ${story.moves.join(" ")} — ${story.result}.`
+    : story
     ? `${opponent} answers ${story.moves[0]}, which ${story.first}${story.result ? ` — ${story.result}` : ""}.`
     : "";
   return {

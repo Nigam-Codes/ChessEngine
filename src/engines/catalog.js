@@ -1,10 +1,10 @@
 /**
  * catalog.js — every engine you can play against.
  *
- * The app's own engine comes first and does all the teaching: hints, grades
- * and reviews are always its work, whoever you are playing. The others are
- * other people's programs, run unmodified, and used only to choose the
- * opponent's moves.
+ * The app's own engine comes first, and its rules are the ones that count.
+ * The others are other people's programs, run unmodified. They are listed here
+ * as opponents; two of them can also teach, whoever you are playing: see
+ * teacher.js (Stockfish) and ../people.js (Maia).
  *
  * Each has six `levels`, one per notch of the strength slider. A level says
  * how the engine is held back, in terms the engine itself understands:

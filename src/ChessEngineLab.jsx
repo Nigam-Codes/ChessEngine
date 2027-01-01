@@ -19,12 +19,16 @@ import LearnMode from "./LearnMode.jsx";
 import EnginePicker from "./engines/EnginePicker.jsx";
 import { LAB, engineById, loadEngineChoice, saveEngineChoice } from "./engines/catalog.js";
 import { openEngine } from "./engines/client.js";
+import TeacherPicker from "./engines/TeacherPicker.jsx";
+import { openTeacher, loadTeacherChoice, saveTeacherChoice } from "./engines/teacher.js";
+import { describePeople, strongerThan, loadPeopleChoice, savePeopleChoice } from "./people.js";
 import { describePlies, goalMet, recordGameWon } from "./fullGames.js";
 import {
   classifyMove,
   moveGrade,
   isOnlyMove,
   explainLine,
+  explainMistake,
   describeMove,
   socraticPrompt,
   blunderCheck,
@@ -36,7 +40,7 @@ import { summarize, topMistakes, habitReport, criticalMoments, moveNumberFor } f
 import { targetsForDrag, squareKey } from "./planning.js";
 import { playSound, soundForMove, loadMuted, setMuted, isMuted } from "./sounds.js";
 import { capturedFrom, drawVerdict } from "./material.js";
-import { outcomeFor, TERMINAL, DRAW_REASONS } from "./rules.js";
+import { outcomeFor, positionKey, TERMINAL, DRAW_REASONS } from "./rules.js";
 import { premoveSquares, resolvePremove } from "./premove.js";
 import { openingForMoves } from "./openings.js";
 import { THEMES, loadTheme, applyTheme } from "./themes.js";
@@ -216,6 +220,20 @@ function OutsideThoughts({ telemetry, name }) {
   );
 }
 
+/** Maia's word on a move: what players at your level would do. */
+function PeopleSay({ lines, waiting }) {
+  if (!lines) return waiting ? <p className="muted small people-say">Asking what players at your level do…</p> : null;
+  if (!lines.length) return null;
+  return (
+    <div className="people-say">
+      <strong>Players at your level</strong>
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  );
+}
+
 /** Format centipawns as pawns, e.g. +1.25 / −0.40, with mate detection. */
 function formatScore(cp) {
   if (cp == null) return "—";
@@ -363,6 +381,21 @@ export default function ChessEngineLab() {
   const engineIdRef = useRef(engineId);
   const outsideRef = useRef(null); // the open outside engine, if any
   const askedRef = useRef(null); // the position it was last asked about
+  // Who teaches: the Lab engine, or one from engines/teacher.js.
+  const [teacherId, setTeacherId] = useState(loadTeacherChoice);
+  const teacherIdRef = useRef(teacherId);
+  const teacherRef = useRef(null); // the open outside teacher, if any
+  const [teacherProgress, setTeacherProgress] = useState(null);
+  const [teacherNote, setTeacherNote] = useState(null);
+  const [reviewBy, setReviewBy] = useState(null); // who did the last review
+  // What players at your level do: { on, rating }, and what Maia has said so
+  // far, by rating and position. Predictions never change, so undoing a move
+  // or coming back to it in the review needs no second question.
+  const [people, setPeople] = useState(loadPeopleChoice);
+  const [peopleBook, setPeopleBook] = useState({});
+  const peopleAskedRef = useRef(new Set());
+  const maiaRef = useRef(null);
+  const [peopleProgress, setPeopleProgress] = useState(null);
   // While one downloads: how far along, 0–1 (0 = no telling yet). Else null.
   const [engineProgress, setEngineProgress] = useState(null);
   const [engineNote, setEngineNote] = useState(null);
@@ -525,9 +558,7 @@ export default function ChessEngineLab() {
         return;
       }
       if (msg.type === "hint") {
-        setHintLoading(false);
-        setHint(msg.result.move ? msg.result : null);
-        setHintLevel(msg.result.move ? 1 : 0);
+        worker.hinted?.(msg.result);
         return;
       }
       if (msg.type === "generate-done") {
@@ -548,11 +579,10 @@ export default function ChessEngineLab() {
         return;
       }
       if (msg.type === "review-done") {
-        setReviewProgress(null);
-        setReviewGrades(msg.grades);
+        worker.reviewed?.(msg.grades);
         return;
       }
-      worker.landReply(msg);
+      worker.replied?.(msg.reply);
     };
     /** Play the opponent's move, whichever engine chose it. */
     worker.landReply = (msg) => {
@@ -672,6 +702,7 @@ export default function ChessEngineLab() {
     workerRef.current?.terminate();
     workerRef.current = makeWorker();
     outsideRef.current?.abandon();
+    teacherRef.current?.abandon();
     return workerRef.current;
   };
 
@@ -709,7 +740,137 @@ export default function ChessEngineLab() {
     );
     return opened;
   };
-  useEffect(() => () => outsideRef.current?.close(), []);
+  useEffect(
+    () => () => {
+      outsideRef.current?.close();
+      teacherRef.current?.close();
+      maiaRef.current?.close();
+      // Gone for good, so that a remount starts new ones.
+      outsideRef.current = teacherRef.current = maiaRef.current = null;
+    },
+    []
+  );
+
+  /* ---------------- Who teaches ---------------- */
+
+  /** Ask the Lab engine's worker to grade a move, give a hint or review. */
+  const labGrade = (worker, coach) =>
+    new Promise((resolve) => {
+      worker.graded = resolve;
+      worker.postMessage({ type: "coach", coach });
+    });
+  const labHint = (worker, asked) =>
+    new Promise((resolve) => {
+      worker.hinted = resolve;
+      worker.postMessage({ type: "hint", ...asked });
+    });
+  const labReview = (worker, asked) =>
+    new Promise((resolve) => {
+      worker.reviewed = resolve;
+      worker.postMessage({ type: "review", ...asked });
+    });
+
+  const giveUpOnTeacher = (id, error) => {
+    const { name } = engineById(id);
+    console.warn(`${name} (teacher): ${error.message}`);
+    teacherRef.current?.close();
+    teacherRef.current = null;
+    teacherIdRef.current = LAB;
+    setTeacherId(LAB);
+    setTeacherProgress(null);
+    setTeacherNote(
+      `${name} couldn't teach: ${error.message}. The Lab engine is standing in.` +
+        (navigator.onLine === false ? " You're offline, and it hasn't been downloaded yet." : "")
+    );
+  };
+
+  /** The chosen outside teacher, started if it isn't running yet. */
+  const outsideTeacher = () => {
+    if (teacherRef.current) return teacherRef.current;
+    const id = teacherIdRef.current;
+    const opened = openTeacher(id, {
+      onProgress: (share) => teacherRef.current === opened && setTeacherProgress(share),
+    });
+    teacherRef.current = opened;
+    setTeacherProgress(0);
+    opened.ready().then(
+      () => teacherRef.current === opened && setTeacherProgress(null),
+      (error) => teacherRef.current === opened && giveUpOnTeacher(id, error)
+    );
+    return opened;
+  };
+
+  /**
+   * Put a question to whoever teaches: resolves to { answer, by }. If an
+   * outside teacher can't answer, the Lab engine does, and you are told; if
+   * you pick another teacher while it is being worked out, that one is asked
+   * instead. It never settles once the worker it was asked with has been
+   * replaced: the game it was about is gone.
+   */
+  const askTeacher = (worker, askOutside, askLab) => {
+    const by = teacherIdRef.current;
+    if (by === LAB) return askLab().then((answer) => ({ answer, by }));
+    const teacher = outsideTeacher();
+    return askOutside(teacher).then(
+      (answer) => ({ answer, by }),
+      (error) => {
+        if (workerRef.current !== worker) return new Promise(() => {});
+        if (teacherRef.current === teacher) giveUpOnTeacher(by, error);
+        return askTeacher(worker, askOutside, askLab);
+      }
+    );
+  };
+
+  const chooseTeacher = (id) => {
+    teacherRef.current?.close();
+    teacherRef.current = null;
+    teacherIdRef.current = id;
+    setTeacherId(id);
+    saveTeacherChoice(id);
+    setTeacherNote(null);
+    setTeacherProgress(null);
+    // A hint is this teacher's opinion, and so is a review.
+    setHint(null);
+    setHintLevel(0);
+    setReviewGrades(null);
+    if (id !== LAB) outsideTeacher();
+  };
+
+  /** Maia, asked what people play rather than asked to play. */
+  const openMaia = () => {
+    if (maiaRef.current) return maiaRef.current;
+    const opened = openEngine(engineById("maia"), {
+      onProgress: (share) => maiaRef.current === opened && setPeopleProgress(share),
+    });
+    maiaRef.current = opened;
+    setPeopleProgress(0);
+    opened.ready().then(
+      () => maiaRef.current === opened && setPeopleProgress(null),
+      (error) => maiaRef.current === opened && giveUpOnPeople(error)
+    );
+    return opened;
+  };
+  const closeMaia = () => {
+    maiaRef.current?.close();
+    maiaRef.current = null;
+    peopleAskedRef.current.clear();
+    setPeopleProgress(null);
+  };
+  const giveUpOnPeople = (error) => {
+    console.warn(`Maia-3 (players at your level): ${error.message}`);
+    closeMaia();
+    setPeople((p) => ({ ...p, on: false }));
+    setTeacherNote(
+      `Maia-3 couldn't say what players at your level do: ${error.message}.` +
+        (navigator.onLine === false ? " You're offline, and it hasn't been downloaded yet." : "")
+    );
+  };
+  const choosePeople = (choice) => {
+    setPeople(choice);
+    savePeopleChoice(choice);
+    setTeacherNote(null);
+    if (!choice.on) closeMaia();
+  };
 
   const chooseEngine = (id) => {
     outsideRef.current?.close();
@@ -733,41 +894,56 @@ export default function ChessEngineLab() {
     askedRef.current = asked;
     const { board, color, ctx, plies, clockMs = null, coach = null } = asked;
     const level = depthRef.current;
-    const askLab = () =>
-      worker.postMessage({
-        type: "move",
-        board,
-        color,
-        depth: clockMs == null ? level : depthForTime(clockMs, level),
-        ctx,
-        fuzz: FUZZ_BY_DEPTH[level] || 0,
-        coach,
-      });
-    if (engineIdRef.current === LAB) return askLab();
-
-    const engine = engineById(engineIdRef.current);
-    const graded =
-      coach &&
+    const labMove = () =>
       new Promise((resolve) => {
-        worker.graded = resolve;
-        worker.postMessage({ type: "coach", coach });
+        worker.replied = resolve;
+        worker.postMessage({
+          type: "move",
+          board,
+          color,
+          depth: clockMs == null ? level : depthForTime(clockMs, level),
+          ctx,
+          fuzz: FUZZ_BY_DEPTH[level] || 0,
+        });
       });
-    Promise.all([
-      outsideEngine().move({ board, turn: color, ctx, plies, level, clockMs }),
-      graded,
-    ]).then(
-      ([reply, grade]) => {
-        if (workerRef.current !== worker) return; // that game is gone
-        worker.landReply({ reply: { ...reply, by: engine.id }, coach: grade });
-      },
-      (error) => {
-        if (workerRef.current !== worker) return;
-        // Never leave you waiting for an opponent who isn't coming.
-        giveUpOn(engine.id, error);
-        askLab();
-      }
-    );
+    const outsideMove = (id) =>
+      outsideEngine()
+        .move({ board, turn: color, ctx, plies, level, clockMs })
+        .then(
+          (reply) => ({ ...reply, by: id }),
+          (error) => {
+            // If that game is gone, so is the question.
+            if (workerRef.current !== worker) return new Promise(() => {});
+            // Never leave you waiting for an opponent who isn't coming.
+            giveUpOn(id, error);
+            return labMove();
+          }
+        );
+
+    const graded = coach
+      ? askTeacher(
+          worker,
+          (teacher) => teacher.grade(coach),
+          () => labGrade(worker, coach)
+        ).then(({ answer, by }) => ({ ...answer, by }))
+      : null;
+    const replied = engineIdRef.current === LAB ? labMove() : outsideMove(engineIdRef.current);
+    Promise.all([replied, graded]).then(([reply, grade]) => {
+      if (workerRef.current === worker) worker.landReply({ reply, coach: grade });
+    });
   };
+
+  // Have the teachers ready by the time you need them: fetched when Teacher
+  // mode is switched on, not in the middle of your first move.
+  const teaching = teacherMode && opponent === "engine" && !timed;
+  useEffect(() => {
+    if (teaching && teacherId !== LAB) outsideTeacher();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teaching, teacherId]);
+  useEffect(() => {
+    if (teaching && people.on) openMaia();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teaching, people.on]);
 
   // Legal moves for the currently selected piece.
   const targets = useMemo(() => {
@@ -957,7 +1133,7 @@ export default function ChessEngineLab() {
       ...p,
       {
         board, lastMove, telemetry, status, history, coachReport, threats,
-        evalHistory, gradeLog, turn, ctx,
+        evalHistory, gradeLog, turn, ctx, plyLog,
         yourMoves: yourMovesRef.current,
       },
     ]);
@@ -1042,7 +1218,7 @@ export default function ChessEngineLab() {
       // In teacher mode, also grade the move just played: analyze the
       // position it was played *in* (the pre-move board).
       coach: teacherMode
-        ? { board, color: playerColor, depth: coachDepth, played: move, ctx }
+        ? { board, color: playerColor, depth: coachDepth, played: move, ctx, plies: plyLog }
         : null,
     });
   };
@@ -1197,12 +1373,19 @@ export default function ChessEngineLab() {
       return;
     }
     setHintLoading(true);
-    workerRef.current.postMessage({
-      type: "hint",
-      board,
-      color: playerColor,
-      depth: coachDepth,
-      ctx,
+    const worker = workerRef.current;
+    const asked = { board, color: playerColor, depth: coachDepth, ctx };
+    askTeacher(
+      worker,
+      (teacher) => teacher.hint({ ...asked, plies: plyLog }),
+      () => labHint(worker, asked)
+    ).then(({ answer: result }) => {
+      if (workerRef.current !== worker) return;
+      setHintLoading(false);
+      // You may have moved on without waiting for it.
+      if (boardRef.current !== board) return;
+      setHint(result.move ? result : null);
+      setHintLevel(result.move ? 1 : 0);
     });
   };
 
@@ -1245,7 +1428,7 @@ export default function ChessEngineLab() {
     // turn back to whoever played the move being taken back.
     setTurn(vsHuman ? prev.turn : playerColor);
     setCtx(prev.ctx);
-    setPlyLog((p) => p.slice(0, -1));
+    setPlyLog(prev.plyLog);
     setReviewGrades(null);
     setSelected(null);
     setThinking(false);
@@ -1819,12 +2002,21 @@ export default function ChessEngineLab() {
   const requestReview = () => {
     if (reviewProgress || plyLog.length <= givenPlies) return;
     setReviewProgress({ done: 0, total: plyLog.length - givenPlies });
-    workerRef.current.postMessage({
-      type: "review",
-      plies: plyLog,
-      // A lesson's own moves were given to you, so they are not graded.
-      from: givenPlies,
-      depth: coachDepth,
+    const worker = workerRef.current;
+    // A lesson's own moves were given to you, so they are not graded.
+    const asked = { plies: plyLog, from: givenPlies, depth: coachDepth };
+    const still = () => workerRef.current === worker && plyLogRef.current === asked.plies;
+    askTeacher(
+      worker,
+      (teacher) =>
+        teacher.review(asked, (done, total) => still() && setReviewProgress({ done, total })),
+      () => labReview(worker, asked)
+    ).then(({ answer: grades, by }) => {
+      if (workerRef.current !== worker) return;
+      setReviewProgress(null);
+      if (!still()) return; // a move was taken back: it's not this game any more
+      setReviewBy(by);
+      setReviewGrades(grades);
     });
   };
 
@@ -1883,7 +2075,7 @@ export default function ChessEngineLab() {
     let refutation = null;
     if (costly && playedLine && playedLine.length) {
       const after = applyMove(before, played);
-      refutation = explainLine(after, playedLine, playerColor, {
+      refutation = explainMistake(after, playedLine, playerColor, {
         extraCaptures: played.captured ? [played.captured] : [],
       });
       refutation.arrows = [
@@ -1900,6 +2092,9 @@ export default function ChessEngineLab() {
       bestDoes: isBest ? null : describeMove(before, best, playerColor),
       refutation,
       afterPly: coachReport.afterPly,
+      costly,
+      by: coachReport.by || LAB,
+      depth: coachReport.depth,
       playedScore,
       bestScore,
     };
@@ -1987,6 +2182,46 @@ export default function ChessEngineLab() {
 
   const activeStep = walkStep != null ? walkthrough[walkStep] : null;
 
+  // Which ply to ask Maia about: the walkthrough's open step, else the move
+  // the coach has just graded.
+  const gradedPly = teaching && coachReport ? coachReport.afterPly - 1 : null;
+  const peoplePly = activeStep ? activeStep.ply : gradedPly;
+  const peopleKey = (ply) => {
+    const p = plyLog[ply];
+    return p ? `${people.rating} ${positionKey(p.board, p.color, p.ctx)}` : null;
+  };
+  useEffect(() => {
+    const key = people.on && peoplePly != null ? peopleKey(peoplePly) : null;
+    if (!key || peopleAskedRef.current.has(key)) return;
+    peopleAskedRef.current.add(key);
+    const { board: before, color, ctx: then } = plyLog[peoplePly];
+    const asked = { board: before, turn: color, ctx: then, plies: plyLog.slice(0, peoplePly) };
+    const maia = openMaia();
+    Promise.all([
+      maia.shares({ ...asked, elo: people.rating }),
+      maia.shares({ ...asked, elo: strongerThan(people.rating) }),
+    ]).then(
+      ([mine, stronger]) => setPeopleBook((book) => ({ ...book, [key]: { mine, stronger } })),
+      (error) => maiaRef.current === maia && giveUpOnPeople(error)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [people.on, people.rating, peoplePly, plyLog]);
+
+  /** What Maia says about a graded ply, as sentences; null while unknown. */
+  const peopleSay = (ply, { best, goodMoves, costly }) => {
+    const said = people.on && best ? peopleBook[peopleKey(ply)] : null;
+    if (!said) return null;
+    const { board: before, played } = plyLog[ply];
+    return describePeople({ board: before, played, best, goodMoves, costly, ...said, rating: people.rating });
+  };
+  const peopleOnMove =
+    gradedPly != null && grading
+      ? peopleSay(gradedPly, { ...coachReport, costly: grading.costly })
+      : null;
+  const peopleOnStep = activeStep
+    ? peopleSay(activeStep.ply, { best: activeStep.best, goodMoves: activeStep.goodMoves, costly: true })
+    : null;
+
   /*
    * The walkthrough replays each step rather than jumping to it:
    *   1. the position before your move, then your move slides in (red);
@@ -2006,6 +2241,14 @@ export default function ChessEngineLab() {
   // Long enough to see the position before the move slides in.
   const REPLAY_BEAT = 650;
   useEffect(() => () => clearWalkTimers(), []);
+
+  // How much of a line to play out: enough to see the point. Most make it
+  // within six moves; one that only loses something later says so.
+  const WALK_PLIES = 6;
+  const walkPlies =
+    walkView?.kind === "played" && activeStep?.story?.later
+      ? Math.max(WALK_PLIES, activeStep.story.moves.length)
+      : WALK_PLIES;
 
   /** Open a step: the position before the move, then the move itself. */
   const goToStep = useCallback(
@@ -3258,6 +3501,17 @@ export default function ChessEngineLab() {
                 note={engineNote}
               />
             )}
+            {(teaching || gameOver) && (
+              <TeacherPicker
+                teacherId={teacherId}
+                onChooseTeacher={chooseTeacher}
+                teacherProgress={teacherProgress}
+                people={people}
+                onChoosePeople={choosePeople}
+                peopleProgress={peopleProgress}
+                note={teacherNote}
+              />
+            )}
             {/* A takeback would need the other player's consent; online it is
                 simply not offered. */}
             {!online && (
@@ -3519,7 +3773,7 @@ export default function ChessEngineLab() {
                 <>
                   <p className="muted small">
                     {walkthrough.length} moment{walkthrough.length > 1 ? "s" : ""} worth a second
-                    look. Each one puts the position back on the board and shows what was played
+                    look, found by {reviewBy === LAB ? "the Lab engine" : engineById(reviewBy).name}. Each one puts the position back on the board and shows what was played
                     against what should have been.
                   </p>
                   <button className="reset" onClick={() => goToStep(0)}>
@@ -3547,7 +3801,7 @@ export default function ChessEngineLab() {
                       <span className="muted small">
                         {walkView.kind === "best" ? "After the better move:" : "After your move:"}
                       </span>{" "}
-                      {explainLine(walkLine.start, walkLine.moves, activeStep.color, { maxPlies: 6 }).moves.map(
+                      {explainLine(walkLine.start, walkLine.moves, activeStep.color, { maxPlies: walkPlies }).moves.map(
                         (san, i) => (
                           <span
                             key={i}
@@ -3559,11 +3813,12 @@ export default function ChessEngineLab() {
                       )}
                     </p>
                   )}
+                  <PeopleSay lines={peopleOnStep} waiting={people.on && peopleProgress == null} />
                   <div className="walk-actions">
                     <button
                       className="reset"
                       onClick={stepWalkLine}
-                      disabled={!walkLine || walkView.at >= Math.min(walkLine.moves.length, 6)}
+                      disabled={!walkLine || walkView.at >= Math.min(walkLine.moves.length, walkPlies)}
                     >
                       What happens next ▶
                     </button>
@@ -3639,6 +3894,9 @@ export default function ChessEngineLab() {
 
               {coachReports && (
                 <>
+                  <p className="muted small graded-by">
+                    Analysed by {reviewBy === LAB ? "the Lab engine" : engineById(reviewBy).name}.
+                  </p>
                   <div className="drill-nav" role="group" aria-label="Whose report to show">
                     {[WHITE, BLACK].map((col) => (
                       <button
@@ -3856,7 +4114,16 @@ export default function ChessEngineLab() {
                       That was the only move that held — every alternative was a mistake or worse.
                     </p>
                   )}
-                  {grading.refutation && grading.refutation.quiet && (
+                  {grading.refutation && grading.refutation.later && (
+                    <div className="coach-why">
+                      <p>
+                        <strong>Why:</strong> nothing is lost right away, but it catches up with
+                        you a few moves later: {grading.refutation.result}.
+                      </p>
+                      <p className="coach-line">Expected: {grading.refutation.moves.join(" ")}</p>
+                    </div>
+                  )}
+                  {grading.refutation && grading.refutation.quiet && !grading.refutation.later && (
                     <div className="coach-why">
                       <p>
                         <strong>Why:</strong> nothing is lost right away — this one is positional.
@@ -3865,7 +4132,7 @@ export default function ChessEngineLab() {
                       <p className="coach-line">Expected: {grading.refutation.moves.join(" ")}</p>
                     </div>
                   )}
-                  {grading.refutation && !grading.refutation.quiet && (
+                  {grading.refutation && !grading.refutation.quiet && !grading.refutation.later && (
                     <div className="coach-why">
                       <p>
                         <strong>What goes wrong:</strong> {COLOR_NAME[engineColor]} can answer{" "}
@@ -3888,6 +4155,11 @@ export default function ChessEngineLab() {
                       </button>
                     </div>
                   )}
+                  <PeopleSay lines={peopleOnMove} waiting={people.on && peopleProgress == null} />
+                  <p className="muted small graded-by">
+                    Graded by {grading.by === LAB ? "the Lab engine" : engineById(grading.by).name},
+                    looking {grading.depth} moves ahead (yours and theirs).
+                  </p>
                 </div>
               ) : (
                 <p className="muted">

@@ -1,5 +1,5 @@
 /**
- * client.js — asking someone else's engine for a move.
+ * client.js — asking someone else's engine for a move, or for its opinion.
  *
  * Two kinds of engine sit behind one function. Those that speak UCI, the
  * text protocol chess programs use, are talked to directly; the others have a
@@ -10,6 +10,7 @@
  */
 import { WHITE, BLACK, opposite, applyMove, nextContext } from "../engine.js";
 import { toFen, findUci } from "../fen.js";
+import { positionKey } from "../rules.js";
 import { moveToUci } from "../online.js";
 import { depthForTime } from "../clock.js";
 
@@ -46,6 +47,7 @@ export function parseInfo(text) {
   const mate = number("mate");
   return {
     depth: number("depth"),
+    ...(words.includes("multipv") && { rank: number("multipv") }),
     nodes: number("nodes"),
     // A mate in n: huge, and huger the sooner it is. Mate in 0 is being mated.
     score: mate != null ? (mate > 0 ? MATE - mate : -MATE - mate) : number("cp"),
@@ -74,19 +76,22 @@ function uciConversation(worker) {
       say("isready");
       await ready;
     },
-    ask({ start, moves, level, ms }) {
+    ask({ start, moves, level, ms, only }) {
       for (const [name, value] of Object.entries(level.options || {})) {
         say(`setoption name ${name} value ${value}`);
       }
       say(`position fen ${start}${moves.length ? ` moves ${moves.join(" ")}` : ""}`);
       let info = {};
+      const ranked = []; // the best line, the second best, …
       return new Promise((resolve) => {
         listener = (line) => {
           const heard = parseInfo(line);
-          if (heard) info = { ...info, ...heard };
-          if (line.startsWith("bestmove")) resolve({ ...info, move: line.split(/\s+/)[1] });
+          if (heard?.rank) ranked[heard.rank - 1] = heard;
+          if (heard && !(heard.rank > 1)) info = { ...info, ...heard };
+          if (line.startsWith("bestmove")) resolve({ ...info, ranked, move: line.split(/\s+/)[1] });
         };
-        say(`go ${level.depth ? `depth ${level.depth} ` : ""}movetime ${ms}`);
+        const moves = only ? ` searchmoves ${only}` : "";
+        say(`go ${level.depth ? `depth ${level.depth} ` : ""}movetime ${ms}${moves}`);
       });
     },
   };
@@ -133,6 +138,33 @@ function withLimit(promise, ms, what) {
   };
 }
 
+/**
+ * The game so far, as an engine wants it: a starting position and the moves
+ * since. Only as much of it as truly leads to the position in question — an
+ * engine given a move that can't be played may crash, or quietly go on from a
+ * different game.
+ */
+function gameSoFar({ board, turn, ctx, plies = [] }) {
+  let from = plies.length;
+  let next = positionKey(board, turn, ctx);
+  while (from > 0) {
+    const p = plies[from - 1];
+    const leadsTo = positionKey(applyMove(p.board, p.played), opposite(p.color), nextContext(p.ctx, p.played));
+    if (leadsTo !== next) break;
+    next = positionKey(p.board, p.color, p.ctx);
+    from--;
+  }
+  const since = plies.slice(from);
+  const first = since[0] || { board, color: turn, ctx };
+  return {
+    start: toFen(first.board, first.color, first.ctx),
+    moves: since.map((p) => moveToUci(p.played)),
+    fen: toFen(board, turn, ctx, 1 + since.filter((p) => p.color === BLACK).length),
+  };
+}
+
+const ABANDONED = "abandoned";
+
 /** One running copy of an engine. */
 function startSession(engine, onProgress) {
   const worker = engine.start();
@@ -153,18 +185,34 @@ function startSession(engine, onProgress) {
     };
   });
   broken.catch(() => {});
+  let stop;
+  const stopped = new Promise((_, reject) => {
+    stop = () => reject(new Error(ABANDONED));
+  });
+  stopped.catch(() => {});
   const within = (ms, promise, what) => {
-    limit = withLimit(Promise.race([promise, broken]), ms, what);
+    limit = withLimit(Promise.race([promise, broken, stopped]), ms, what);
     return limit.result;
   };
   const ready = within(START_MS, talk.start(), "it took too long to start");
-  ready.catch(() => {}); // whoever asks for a move hears about it
-  return {
+  const session = {
     ready,
+    started: false,
     ask: (question, ms) => within(ms + GRACE_MS, talk.ask(question), "it took too long to answer"),
-    close: () => worker.terminate(),
+    close() {
+      worker.terminate();
+      stop();
+    },
   };
+  ready.then(
+    () => (session.started = true),
+    () => {} // whoever asks for a move hears about it
+  );
+  return session;
 }
+
+/** Engines too big to hold twice: one copy, whoever is using it. */
+const shared = new Map();
 
 /**
  * Open an engine from the catalog. It starts (and downloads) straight away.
@@ -174,37 +222,82 @@ function startSession(engine, onProgress) {
  * with `score` in centipawns from White's side, as everywhere in the app.
  * It rejects if the engine can't be loaded, gives up, or answers nonsense.
  *
+ * `analyse({ board, turn, ctx, plies, lines, only, depth, ms })` is for UCI
+ * engines: the best `lines` moves, or a verdict on the move `only`, as
+ *   [{ move, pv, score, depth }]   best first; pv is what follows the move
+ *
+ * `shares({ board, turn, ctx, plies, elo })` is for Maia: every legal move
+ * with the share of players rated `elo` expected to choose it, as
+ *   [{ move, share }]              most popular first
+ *
  * `abandon()` forgets a question that no longer matters, because the game was
  * left or a move taken back. Most of these engines can't be interrupted, so
  * that means starting a new copy; one that is slow to start is left to finish
  * its (short) thought instead, and the next question waits for it.
  */
 export function openEngine(engine, { onProgress = () => {} } = {}) {
+  if (!engine.slowStart) return openOwn(engine, onProgress);
+
+  let entry = shared.get(engine.id);
+  if (!entry) {
+    const listeners = new Set();
+    const tellAll = (share) => listeners.forEach((tell) => tell(share));
+    entry = { engine: openOwn(engine, tellAll), listeners };
+    shared.set(engine.id, entry);
+    // One that failed is not handed to the next to ask: they get a new try.
+    const mine = entry;
+    entry.engine.ready().catch(() => shared.get(engine.id) === mine && shared.delete(engine.id));
+  }
+  const mine = entry;
+  const tell = (share) => onProgress(share); // a name of its own, per user
+  mine.listeners.add(tell);
+  return {
+    ...mine.engine,
+    close() {
+      if (!mine.listeners.delete(tell) || mine.listeners.size) return;
+      if (shared.get(engine.id) === mine) shared.delete(engine.id);
+      mine.engine.close();
+    },
+  };
+}
+
+function openOwn(engine, onProgress) {
   let session = startSession(engine, onProgress);
   let thinking = null;
+  let era = 0; // goes up when what was asked no longer matters
 
-  const answer = async ({ board, turn, ctx, plies = [], level, clockMs = null }) => {
-    session ||= startSession(engine, onProgress);
-    const mine = session;
-    await mine.ready;
-    const first = plies[0] || { board, color: turn, ctx };
+  /** Wait your turn, then `work` with an engine that is up and running. */
+  const queue = (work) => {
+    const before = thinking;
+    const asked = era;
+    const current = () => {
+      if (asked !== era) throw new Error(ABANDONED);
+    };
+    const now = (async () => {
+      if (before) await before.catch(() => {});
+      current();
+      session ||= startSession(engine, onProgress);
+      const mine = session;
+      await mine.ready;
+      current();
+      return work(mine);
+    })();
+    thinking = now;
+    const done = () => {
+      if (thinking === now) thinking = null;
+    };
+    now.then(done, done);
+    return now;
+  };
+
+  const chooseMove = async (mine, { board, turn, ctx, plies, level, clockMs = null }) => {
     // With a clock running, never spend more than a small share of it. An
     // engine that can't be told how long to take is given an easier level.
     const notch = engine.untimed && clockMs != null ? depthForTime(clockMs, level) : level;
     const setting = engine.levels[notch - 1];
     const ms = Math.min(setting.ms ?? 1000, clockMs == null ? Infinity : Math.max(50, clockMs / 30));
     const began = Date.now();
-    const blackMoves = plies.filter((p) => p.color === BLACK).length;
-    const said = await mine.ask(
-      {
-        start: toFen(first.board, first.color, first.ctx),
-        moves: plies.map((p) => moveToUci(p.played)),
-        fen: toFen(board, turn, ctx, 1 + blackMoves),
-        level: setting,
-        ms,
-      },
-      ms
-    );
+    const said = await mine.ask({ ...gameSoFar({ board, turn, ctx, plies }), level: setting, ms }, ms);
     const move = ourMove(board, turn, ctx, said.move);
     if (!move) throw new Error(`it suggested ${said.move || "nothing"}, which isn't a legal move`);
     const line = ourLine(board, turn, ctx, said.line || []);
@@ -225,26 +318,48 @@ export function openEngine(engine, { onProgress = () => {} } = {}) {
   return {
     id: engine.id,
     ready: () => (session ||= startSession(engine, onProgress)).ready,
-    move(question) {
-      const before = thinking;
-      const now = (async () => {
-        if (before) await before.catch(() => {});
-        return answer(question);
-      })();
-      thinking = now;
-      const done = () => {
-        if (thinking === now) thinking = null;
-      };
-      now.then(done, done);
-      return now;
-    },
+    move: (question) => queue((mine) => chooseMove(mine, question)),
+
+    analyse: ({ board, turn, ctx, plies, lines = 1, only = null, depth, ms }) =>
+      queue(async (mine) => {
+        const said = await mine.ask(
+          {
+            ...gameSoFar({ board, turn, ctx, plies }),
+            level: { depth, options: { MultiPV: lines } },
+            only: only && moveToUci(only),
+            ms,
+          },
+          ms
+        );
+        const sign = turn === WHITE ? 1 : -1;
+        return said.ranked.filter(Boolean).flatMap((r) => {
+          const [move, ...pv] = ourLine(board, turn, ctx, r.line);
+          return move ? [{ move, pv, score: r.score * sign, depth: r.depth }] : [];
+        });
+      }),
+
+    shares: ({ board, turn, ctx, plies, elo }) =>
+      queue(async (mine) => {
+        const said = await mine.ask(
+          { ...gameSoFar({ board, turn, ctx, plies }), level: { elo }, everyMove: true, ms: 1000 },
+          START_MS
+        );
+        return said.candidates
+          .map(({ move, share }) => ({ move: ourMove(board, turn, ctx, move), share }))
+          .filter((c) => c.move);
+      }),
+
     abandon() {
       if (!thinking || engine.slowStart) return;
-      session?.close();
-      session = null;
+      era++;
       thinking = null;
+      // Still starting up, it hasn't been asked anything yet: let it.
+      if (!session?.started) return;
+      session.close();
+      session = null;
     },
     close() {
+      era++;
       session?.close();
       session = null;
     },

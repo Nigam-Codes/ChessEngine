@@ -79,6 +79,30 @@ tutor:
   back-rank mates, counting attackers vs defenders, and the five ways to
   defend a threat.
 
+**Who teaches you** is a choice, made in the **Teacher** menu and separate
+from who you play:
+
+- **Stockfish 19** (the default) grades your moves, gives the hints and does
+  the review after the game. It sees much further than this app's own engine:
+  it knows, for example, that taking the queen in the Légal trap gets you
+  mated.
+- The **Lab engine**, this app's own, looks only a few moves ahead. Its
+  advice is simpler, but it can be wrong about deep tactics. It stands in if
+  Stockfish can't be loaded.
+
+**Show what players at my level do** adds a second voice: Maia-3, which
+predicts what people of a given rating play. It can't say whether a move is
+good. It says how many players like you would make the same mistake, how many
+would find the better move, and whether something just as good is easier to
+spot. Ratings are Lichess blitz ratings. It is off until you ask for it,
+because the model is a 37 MB download.
+
+Engines give moves and numbers, never reasons: the explanations are always
+written by `src/coach.js`, from the line the teacher expects.
+`src/engines/teacher.js` puts the questions to Stockfish, `src/grade.js` is
+the form every teacher's answer takes, and `src/people.js` turns Maia's
+predictions into sentences.
+
 The coaching logic lives in `src/coach.js` — small, readable functions
 (`hangingPieces`, `findForks`, `findPins`, `classifyMove`) built on the
 same move generator the engine uses.
@@ -305,7 +329,8 @@ one can't load, the app says so and its own engine takes over.
 
 This app's own engine (the **Lab engine**) still decides what is legal, so a
 foreign engine can suggest a move but can't put anything on the board that
-isn't chess. It also still gives the hints, grades and reviews.
+isn't chess. Who teaches you is a separate choice: see
+[Teacher mode](#teacher-mode).
 `src/engines/catalog.js` lists the engines and their levels,
 `src/engines/client.js` talks to them, and `public/engines/` holds their
 files and licence texts.

@@ -217,6 +217,17 @@ button {
 .engine-picker details { margin-top: 0.4rem; font-size: 0.88rem; }
 .engine-picker summary { cursor: pointer; color: var(--accent); }
 .engine-picker a { color: var(--accent); }
+.people-row { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; margin-top: 0.6rem; }
+.people-row input { accent-color: var(--accent); }
+.people-say {
+  margin: 0.6rem 0;
+  padding: 0.5rem 0.7rem;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-panel-2);
+  border-radius: 0 8px 8px 0;
+  font-size: 0.92rem;
+}
+.people-say p { margin: 0.25rem 0 0; }
 .engine-loading progress { vertical-align: middle; width: 8rem; accent-color: var(--accent); }
 .engine-note { color: #f2c14e; }
 .engine-credits { margin: 0.6rem 0; }

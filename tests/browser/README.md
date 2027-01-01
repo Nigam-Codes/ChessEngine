@@ -29,6 +29,7 @@ environment was reclaimed. Anything worth running twice is worth committing.
 | `walkthrough` | the guided teacher-mode post-mortem |
 | `fullgame` | playing a lesson's full game, its goal, and the trophy |
 | `engines` | every outside engine playing, plus fallback, switching and offline |
+| `teachers` | Stockfish as the teacher, Maia on players at your level, and stand-ins |
 
 ## Running
 

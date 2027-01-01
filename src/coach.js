@@ -481,6 +481,32 @@ export function explainLine(board, line, player, { maxPlies = 4, extraCaptures =
   return { moves, first, threat, result, arrows, quiet };
 }
 
+/** Rough worth of what changed hands in a line, for `player`. */
+const PIECE_WORTH = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+/**
+ * explainLine for a move that cost something. When nothing happens in the
+ * first few moves, read on: a teacher that looks far ahead often objects to
+ * something several moves away, and "it's positional" would be untrue. Then
+ * `later` is set, and the line runs to where the damage is done.
+ */
+export function explainMistake(board, line, player, options = {}) {
+  const near = explainLine(board, line, player, options);
+  if (!near.quiet) return near;
+  let balance = (options.extraCaptures || []).reduce((sum, p) => sum + PIECE_WORTH[p[1]], 0);
+  for (const [i, move] of (line || []).slice(0, 10).entries()) {
+    if (!move.captured) continue;
+    balance += PIECE_WORTH[move.captured[1]] * (move.piece[0] === player ? 1 : -1);
+    const next = line[i + 1];
+    // Not in the middle of a trade: the piece may be taken straight back.
+    const trading = next?.captured && next.toR === move.toR && next.toC === move.toC;
+    if (balance < 0 && !trading) {
+      return { ...explainLine(board, line, player, { ...options, maxPlies: i + 1 }), later: true };
+    }
+  }
+  return near;
+}
+
 /* ------------------------------------------------------------------ */
 /* Before the move: a question, and a blunder check                    */
 /* ------------------------------------------------------------------ */

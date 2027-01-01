@@ -16,7 +16,7 @@
 
 import { applyMove, WHITE } from "./engine.js";
 import { moveNumberFor } from "./review.js";
-import { threatReport, verdictForLoss, describeMove, explainLine, winChance } from "./coach.js";
+import { threatReport, verdictForLoss, describeMove, explainMistake, winChance } from "./coach.js";
 
 /** Buckets worth stopping on. "good" and "best" moves teach nothing here. */
 const WORTH_STOPPING = new Set(["inaccuracy", "mistake", "blunder"]);
@@ -77,6 +77,7 @@ function step(grade, plyLog, evalHistory) {
     best: grade.best || null,
     playedLine: grade.playedLine || [],
     bestLine: grade.bestLine || [],
+    goodMoves: grade.goodMoves || [],
   };
 
   // Without the position we can still report the grade, just not explain it.
@@ -95,12 +96,17 @@ function step(grade, plyLog, evalHistory) {
   // reads the same during the game and after it.
   const story =
     base.playedLine.length > 0
-      ? explainLine(after, base.playedLine, mover, {
+      ? explainMistake(after, base.playedLine, mover, {
           extraCaptures: ply.played.captured ? [ply.played.captured] : [],
         })
       : null;
   const opponent = mover === WHITE ? "Black" : "White";
-  if (story && story.moves.length && !story.quiet) {
+  if (story?.later) {
+    base.story = story;
+    base.points.push(
+      `Nothing is lost right away, but it catches up with you: ${story.moves.join(" ")} — ${story.result}.`
+    );
+  } else if (story && story.moves.length && !story.quiet) {
     base.story = story;
     base.points.push(
       `${opponent} can answer ${story.moves[0]}, which ${story.first}${story.result ? ` — ${story.result}` : ""}.`

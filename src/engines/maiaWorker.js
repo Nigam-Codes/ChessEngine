@@ -2,10 +2,10 @@
  * Runs Maia-3 off the main thread: a neural network that predicts the move a
  * person of a given rating would play. See public/engines/maia-3 for licences.
  *
- * In:  { fen, start, moves, level: { elo } }
+ * In:  { fen, start, moves, level: { elo }, everyMove }
  * Out: { progress: 0–1 } while the model downloads, then { ready: true }, then
  *      for each question { move, chance, candidates: [{ move, share }] }
- *      (chance is its estimate that the side to move wins, draws counted half)
+ *      (every legal move if `everyMove`, else the top three; chance is its estimate that the side to move wins, draws counted half)
  */
 import { Maia3 } from "maia3-js/web";
 import modelUrl from "../../node_modules/maia3-js/models/maia3_5m.onnx?url";
@@ -43,7 +43,7 @@ ready.then(
   (error) => self.postMessage({ error: String(error?.message || error) })
 );
 
-self.onmessage = async ({ data: { fen, start, moves, level } }) => {
+self.onmessage = async ({ data: { fen, start, moves, level, everyMove } }) => {
   try {
     const maia = await ready;
     const result = await maia.predict({
@@ -59,7 +59,7 @@ self.onmessage = async ({ data: { fen, start, moves, level } }) => {
     });
     const candidates = [...result.moves]
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
+      .slice(0, everyMove ? undefined : 3)
       .map(([move, share]) => ({ move, share }));
     self.postMessage({ move: result.bestMove, chance: result.winProbability, candidates });
   } catch (error) {
